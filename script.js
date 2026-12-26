@@ -681,9 +681,16 @@ async function identifyImage(file) {
 
 /* ---------- Views (Home / Characters / All Anime / News / Identify) ---------- */
 let currentView = "home";
+// Map a URL hash (#characters, #identify…) to a view name, and back.
+const HASH_TO_VIEW = { home: "home", characters: "characters", browse: "browse", news: "news", upload: "upload", identify: "upload" };
+const VIEW_TO_HASH = { home: "home", characters: "characters", browse: "browse", news: "news", upload: "identify" };
+function viewFromHash() { return HASH_TO_VIEW[location.hash.slice(1).toLowerCase()]; }
+
 function showView(name) {
   const changed = name !== currentView;
   currentView = name;
+  const hash = VIEW_TO_HASH[name] || name;
+  if (location.hash.slice(1) !== hash) history.replaceState(null, "", "#" + hash);
   document.querySelectorAll(".view").forEach((v) => (v.hidden = v.id !== `view-${name}`));
   document.querySelectorAll("#mainNav button").forEach((b) => b.classList.toggle("active", b.dataset.view === name));
   window.scrollTo({ top: 0, behavior: "smooth" });
@@ -1166,6 +1173,11 @@ function init() {
     const item = [...(e.clipboardData?.items || [])].find((i) => i.type.startsWith("image/"));
     if (item) { showView("upload"); identifyImage(item.getAsFile()); }
   });
+
+  // Deep-linking: open the view named in the URL hash, and react to back/forward.
+  window.addEventListener("hashchange", () => { const v = viewFromHash(); if (v && v !== currentView) showView(v); });
+  const initial = viewFromHash();
+  if (initial && initial !== "home") showView(initial);
 
   loadHome();
 }
