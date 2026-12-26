@@ -1,8 +1,11 @@
 # AnimeVerse
 
-A local anime character encyclopedia. Browse anime, read about every character
-and their attacks, see daily anime news, and **identify a character from any
-picture** using Claude's vision model.
+An anime character encyclopedia: browse every anime, read about characters and
+their attacks, see daily anime news, and **identify a character from any picture**
+using Claude's vision model.
+
+- **Repo:** https://github.com/prince29-cmyk/animeverse
+- **Website:** runs locally at **http://127.0.0.1:8080** (no public deployment)
 
 ## Run
 
@@ -10,41 +13,26 @@ picture** using Claude's vision model.
 python server.py        # then open http://127.0.0.1:8080
 ```
 
-Only the Python standard library is needed for everything except the Identify
-feature, which uses the `anthropic` package (already installed).
+Only Python's standard library is needed (plus `anthropic` for the Identify tab).
 
-## Identify a character from a picture (Claude vision)
+## Features
 
-The Identify tab sends your uploaded image to Claude, which names the character
-and the series — this works on screenshots, official art, fan art, cosplay
-photos and cropped faces, not just real episode frames.
+- **Home** — top anime news, recently airing anime (day/week/month/year), latest episodes.
+- **Characters** — every character per anime, with abilities and attack images (from Fandom wikis).
+- **All Anime** — full catalogue with filters (genre, year, season, format).
+- **Identify** — upload any picture; Claude vision names the character and series.
 
-This uses **your own** Anthropic API key. Nothing is stored; the image is sent
-only to Anthropic for that one request. The site code never contains your key.
+## Identify setup (optional)
 
-### One-time setup
+Needs your own Anthropic key (never stored in the project):
 
-1. Get an API key from **your own** Anthropic Console account:
-   <https://console.anthropic.com/settings/keys> (create a key — don't reuse
-   anyone else's).
-2. Set it as an environment variable (Windows PowerShell), then **open a new
-   terminal** so the change takes effect:
+```powershell
+setx ANTHROPIC_API_KEY "sk-ant-..."   # then restart the server
+```
 
-   ```powershell
-   setx ANTHROPIC_API_KEY "sk-ant-..."
-   ```
+Or sign in with `ant auth login`. Model: `claude-opus-5-5`.
 
-   > Don't paste the key into chat, into this project, or into any file.
-   > `setx` stores it in your Windows user environment for future terminals.
+## Credits
 
-3. Restart the server from a terminal that has the key:
-
-   ```
-   python server.py
-   ```
-
-Until a key is set, the Identify tab works but reports that Claude vision isn't
-activated yet.
-
-Model used: `claude-opus-5-5`. Each identification costs a small number of
-tokens on your account.
+Data from [AniList](https://anilist.co) · News from Anime News Network &
+MyAnimeList · Character identification by Claude. Fan-made educational project.
