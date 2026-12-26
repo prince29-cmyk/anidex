@@ -1,0 +1,10 @@
+# Python caches
+__pycache__/
+*.pyc
+
+# Secrets / keys — never commit
+.env
+*.key
+
+# Editor settings
+.vscode/
