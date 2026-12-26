@@ -4,9 +4,22 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AnimeVerse — Anime Character Encyclopedia</title>
+  <meta name="description" content="Browse anime characters and their abilities, explore the full catalogue, read daily anime news, and identify any character from a picture with Claude vision." />
+  <meta name="theme-color" content="#574A24" />
+  <!-- Social preview (Open Graph / Twitter) -->
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="AnimeVerse" />
+  <meta property="og:title" content="AnimeVerse — Anime Character Encyclopedia" />
+  <meta property="og:description" content="Browse characters and their abilities, the full anime catalogue, daily news, and identify any character from a picture with Claude vision." />
+  <meta property="og:image" content="assets/home.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="AnimeVerse — Anime Character Encyclopedia" />
+  <meta name="twitter:description" content="Browse characters, abilities, the full anime catalogue, daily news, and identify any character from a picture." />
+  <meta name="twitter:image" content="assets/home.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link href="https://fonts.googleapis.com/css2?family=Bangers&family=Poppins:wght@300;400;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="style.css" />
+  <link rel="manifest" href="manifest.webmanifest" />
 </head>
 <body>
   <!-- Two background layers cross-fade whenever the anime category changes -->
@@ -18,16 +31,22 @@
   <!-- Left sidebar: logo, search, vertical navigation -->
   <aside class="site-sidebar">
     <a class="logo" href="#" id="logoLink">Anime<span>Verse</span></a>
-    <form class="search" id="searchForm" autocomplete="off">
-      <input type="text" id="searchInput" placeholder="Search any anime…" />
+    <button class="theme-toggle" id="themeToggle" type="button" aria-label="Switch to dark theme" title="Toggle dark / light theme">🌙</button>
+    <button class="theme-toggle" id="surpriseBtn" type="button" aria-label="Open a random anime" title="Surprise me — open a random anime">🎲</button>
+    <form class="search" id="searchForm" autocomplete="off" role="search">
+      <input type="text" id="searchInput" placeholder="Search anime & characters…"
+             aria-label="Search anime and characters" role="combobox" aria-expanded="false"
+             aria-autocomplete="list" aria-controls="searchSuggest" />
       <button type="submit" aria-label="Search">Go</button>
+      <div class="search-suggest" id="searchSuggest" role="listbox" aria-label="Search suggestions" hidden></div>
     </form>
     <nav class="main-nav" id="mainNav" aria-label="Main navigation">
-      <button data-view="home" class="active"><span class="ic">🏠</span><span>Home</span></button>
-      <button data-view="characters"><span class="ic">🎭</span><span>Characters</span></button>
-      <button data-view="browse"><span class="ic">📚</span><span>All Anime</span></button>
-      <button data-view="news"><span class="ic">📰</span><span>News</span></button>
-      <button data-view="upload"><span class="ic">📷</span><span>Identify</span></button>
+      <button data-view="home" class="active"><span class="ic" aria-hidden="true">🏠</span><span>Home</span></button>
+      <button data-view="characters"><span class="ic" aria-hidden="true">🎭</span><span>Characters</span></button>
+      <button data-view="browse"><span class="ic" aria-hidden="true">📚</span><span>All Anime</span></button>
+      <button data-view="news"><span class="ic" aria-hidden="true">📰</span><span>News</span></button>
+      <button data-view="upload"><span class="ic" aria-hidden="true">📷</span><span>Identify</span></button>
+      <button data-view="favorites"><span class="ic" aria-hidden="true">⭐</span><span>My List</span></button>
     </nav>
     <div class="sidebar-foot">Fan-made project<br />Data: AniList · Claude</div>
   </aside>
@@ -42,6 +61,13 @@
 
   <!-- ===================== HOME VIEW ===================== -->
   <div class="view" id="view-home">
+  <!-- Recently viewed (saved in this browser) -->
+  <section class="top-news" id="recentSection" hidden>
+    <div class="top-news-head"><h2>🕑 Jump back in</h2>
+      <button class="btn btn-outline" id="clearRecent">Clear</button></div>
+    <div class="recent-strip" id="recentStrip"></div>
+  </section>
+
   <!-- Top anime news right now -->
   <section class="top-news" id="topNewsSection">
     <div class="top-news-head">
@@ -91,8 +117,12 @@
         <p class="hero-sub" id="heroSub"></p>
         <div class="genres" id="heroGenres"></div>
         <p class="hero-desc" id="heroDesc"></p>
+        <div class="hero-actions"><button class="btn btn-outline" id="shareAnime" type="button">🔗 Share</button></div>
       </div>
     </section>
+
+    <!-- Related anime + recommendations -->
+    <section id="relatedWrap" class="related-wrap"></section>
 
     <!-- Character toolbar -->
     <section class="toolbar">
@@ -208,6 +238,20 @@
       </label>
       <div class="upload-result" id="uploadResult"></div>
     </section>
+
+    <!-- Recent identifications (saved in this browser) -->
+    <section class="identify-history" id="identifyHistory" hidden></section>
+  </main>
+  </div>
+
+  <!-- ===================== MY LIST (FAVOURITES) VIEW ===================== -->
+  <div class="view" id="view-favorites" hidden>
+  <main>
+    <section class="page-head">
+      <h2>⭐ My List</h2>
+      <p class="upload-hint">Your saved characters and anime, kept in this browser. Click the ★ on any card to add or remove it.</p>
+    </section>
+    <div id="favContent"></div>
   </main>
   </div>
 
@@ -228,6 +272,9 @@
       <div id="modalContent"></div>
     </div>
   </div>
+
+  <div class="compare-tray" id="compareTray" hidden></div>
+  <button class="to-top" id="toTop" type="button" aria-label="Back to top" hidden>↑</button>
 
   <script src="script.js"></script>
 </body>

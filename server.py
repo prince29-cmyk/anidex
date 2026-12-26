@@ -16,6 +16,7 @@ import re
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
@@ -24,7 +25,15 @@ from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8080
+def _parse_port(argv, default=8080):
+    """First integer command-line argument, or the default (ignores pytest flags)."""
+    for arg in argv[1:]:
+        if arg.isdigit():
+            return int(arg)
+    return default
+
+
+PORT = _parse_port(sys.argv)
 ROOT = Path(__file__).resolve().parent
 CACHE_SECONDS = 20 * 60
 
@@ -292,7 +301,64 @@ try:
 except Exception:  # pragma: no cover - keep the server running if the module is missing
     _identify = None
 
+# Claude text Q&A / comparison (optional; needs the user's own key)
+try:
+    import ask as _ask
+except Exception:  # pragma: no cover
+    _ask = None
+
 MAX_UPLOAD = 25 * 1024 * 1024  # 25 MB
+
+# ---------------------------------------------------------------------------
+# AniList GraphQL proxy with a shared short-lived cache. The browser can call
+# AniList directly, but routing through here means repeat queries (popular
+# anime, genre lists, the same character) are served from one shared cache,
+# which is faster and spares the free API's rate limit for everyone.
+# ---------------------------------------------------------------------------
+ANILIST_URL = "https://graphql.anilist.co"
+ANILIST_CACHE_SECONDS = 5 * 60
+MAX_QUERY_BODY = 64 * 1024
+_anilist_cache = {}   # key -> (time, status, bytes)
+_anilist_lock = threading.Lock()
+
+
+def anilist_proxy(body_bytes):
+    """Forward a {query, variables} body to AniList, with caching. Returns (status, bytes)."""
+    key = body_bytes
+    now = time.time()
+    with _anilist_lock:
+        hit = _anilist_cache.get(key)
+        if hit and now - hit[0] < ANILIST_CACHE_SECONDS:
+            return hit[1], hit[2]
+
+    req = urllib.request.Request(
+        ANILIST_URL, data=body_bytes,
+        headers={"Content-Type": "application/json", "Accept": "application/json",
+                 "User-Agent": "Mozilla/5.0 (AnimeVerse)"},
+        method="POST",
+    )
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                payload = resp.read()
+                status = resp.status
+            break
+        except urllib.error.HTTPError as exc:
+            payload = exc.read()
+            status = exc.code
+            if status == 429 and attempt < 2:
+                time.sleep(min(60, int(exc.headers.get("Retry-After") or 5)))
+                continue
+            break
+    else:
+        status, payload = 502, b'{"errors":[{"message":"AniList unreachable"}]}'
+
+    if status == 200:
+        with _anilist_lock:
+            if len(_anilist_cache) > 400:          # keep the cache from growing forever
+                _anilist_cache.clear()
+            _anilist_cache[key] = (now, status, payload)
+    return status, payload
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -306,6 +372,46 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_POST(self):
         route = self.path.partition("?")[0]
+        if route == "/api/anilist":
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = 0
+            if length <= 0 or length > MAX_QUERY_BODY:
+                return self._json({"errors": [{"message": "Bad query size."}]}, 400)
+            body = self.rfile.read(length)
+            try:
+                status, payload = anilist_proxy(body)
+            except Exception as exc:
+                return self._json({"errors": [{"message": str(exc)}]}, 502)
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+        if route == "/api/ask":
+            if _ask is None:
+                return self._json({"ok": False, "error": "no_module",
+                                   "reason": "Q&A module failed to load."}, 500)
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = 0
+            if length <= 0 or length > MAX_QUERY_BODY:
+                return self._json({"ok": False, "error": "bad_request", "reason": "Bad request size."}, 400)
+            try:
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            except Exception:
+                return self._json({"ok": False, "error": "bad_request", "reason": "Invalid JSON."}, 400)
+            try:
+                result = _ask.ask(payload)
+            except Exception as exc:
+                return self._json({"ok": False, "error": "server", "reason": str(exc)}, 500)
+            status = 200 if result.get("ok") else (503 if result.get("error") == "no_credentials"
+                                                    else 400 if result.get("error") == "bad_request" else 200)
+            return self._json(result, status)
         if route == "/api/identify":
             if _identify is None:
                 return self._json({"ok": False, "error": "no_module",
@@ -327,6 +433,13 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._json({"ok": False, "error": "server", "reason": str(exc)}, 500)
             status = 200 if result.get("ok") else (503 if result.get("error") == "no_credentials" else 200)
             return self._json(result, status)
+        # Drain any request body before replying, so the client connection isn't reset.
+        try:
+            pending = int(self.headers.get("Content-Length") or 0)
+            if pending > 0:
+                self.rfile.read(pending)
+        except (ValueError, OSError):
+            pass
         self.send_error(404, "Not found")
 
     def do_GET(self):

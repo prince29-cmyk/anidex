@@ -35,6 +35,8 @@ SYSTEM = (
     '  "alsoKnownAs": array of other names / aliases (may be empty)\n'
     '  "description": one or two spoiler-free sentences on who they are\n'
     '  "isAnimeCharacter": boolean, false if the image is not an anime/manga character at all\n'
+    '  "alternatives": array (may be empty) of up to 3 OTHER plausible guesses, each an object with\n'
+    '      "character", "anime" and "confidence" (integer 0-100). Fill this especially when you are unsure.\n'
     '  "note": a short caveat or empty string (e.g. "several characters are shown" or "guessing from the hairstyle")\n\n'
     "Be honest with confidence: if you are guessing, use a low number. If the image is not an "
     "anime or manga character (a real person, a photo, a logo, etc.), set isAnimeCharacter to false "
@@ -130,12 +132,34 @@ def identify(image_bytes, media_type):
     aka = parsed.get("alsoKnownAs")
     if not isinstance(aka, list):
         aka = []
+
+    def _clean_alt(alt):
+        if not isinstance(alt, dict):
+            return None
+        name = alt.get("character") or alt.get("name")
+        if not name:
+            return None
+        try:
+            c = max(0, min(100, int(round(float(alt.get("confidence", 0))))))
+        except (TypeError, ValueError):
+            c = 0
+        return {"character": str(name), "anime": str(alt.get("anime") or "") or None, "confidence": c}
+
+    raw_alts = parsed.get("alternatives")
+    alternatives = []
+    if isinstance(raw_alts, list):
+        main = (parsed.get("character") or "").strip().lower()
+        for a in raw_alts:
+            cleaned = _clean_alt(a)
+            if cleaned and cleaned["character"].strip().lower() != main:
+                alternatives.append(cleaned)
     return {
         "ok": True,
         "character": parsed.get("character") or None,
         "anime": parsed.get("anime") or None,
         "confidence": max(0, min(100, conf)),
         "alsoKnownAs": [str(a) for a in aka][:6],
+        "alternatives": alternatives[:3],
         "description": str(parsed.get("description") or ""),
         "isAnimeCharacter": bool(parsed.get("isAnimeCharacter", True)),
         "note": str(parsed.get("note") or ""),

@@ -22,7 +22,17 @@ Only Python's standard library is needed (plus `anthropic` for the Identify tab)
 - **Home** — top news, recently airing anime (day/week/month/year), latest episodes.
 - **Characters** — every character per anime, with abilities and attack images.
 - **All Anime** — full catalogue with genre / year / season / format filters.
-- **Identify** — upload any picture; Claude vision names the character and series.
+- **Identify** — upload any picture; Claude vision names the character and series (with alternative guesses when unsure).
+- **Ask Claude** — ask any question about a character from their page; get a concise, spoiler-aware answer.
+- **Compare** — pick two characters for a side-by-side stat comparison plus a Claude-written breakdown.
+- **My List** — ★ any character or anime; filter, export/import, saved in your browser.
+- **Search** — live suggestions for anime *and* characters as you type.
+- **Related & recommendations** — prequels/sequels and "if you liked this…" on every anime.
+- **Voice actors** — click a VA to see their notable roles.
+- **Shareable links** — `#character/<id>` and `#characters/<id>` deep links, plus 🎲 Surprise me and a "Jump back in" recent strip.
+- **Installable (PWA)** — add to home screen; the app shell works offline.
+- **Faster** — a server-side AniList proxy with a shared cache eases rate limits.
+- Light/dark theme, loading skeletons, retry buttons, keyboard navigation, and a social share preview.
 
 ## Screenshots
 
@@ -32,7 +42,7 @@ Only Python's standard library is needed (plus `anthropic` for the Identify tab)
 | **All Anime** | **Identify** |
 | ![All Anime](assets/browse.png) | ![Identify](assets/identify.png) |
 
-## Identify setup (optional)
+## Claude setup (optional — powers Identify, Ask & Compare)
 
 Needs your own Anthropic key (never stored in the project):
 
@@ -41,6 +51,16 @@ setx ANTHROPIC_API_KEY "sk-ant-..."   # then restart the server
 ```
 
 Or sign in with `ant auth login`. Model: `claude-opus-5-5`.
+
+## Tests
+
+```
+pip install pytest
+pytest                      # offline: routing, validation, static serving
+python scripts/check_secrets.py   # fails if an API key was committed
+```
+
+CI runs both on every push (`.github/workflows/ci.yml`).
 
 ## Credits
 

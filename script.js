@@ -5,6 +5,8 @@
    ========================================================= */
 
 const ANILIST = "https://graphql.anilist.co";
+const ANILIST_PROXY = "/api/anilist";   // server.py shared cache; falls back to direct AniList
+let anilistMode = "proxy";
 const PER_PAGE = 25;   // AniList returns at most 25 characters per request
 
 // Anime categories shown as tabs (AniList IDs). Add your favourites here!
@@ -41,6 +43,162 @@ const characterCache = new Map(); // id -> character details
 /* ---------- Helpers ---------- */
 const $ = (sel) => document.querySelector(sel);
 
+/* ---------- Light / dark theme ---------- */
+const THEME_KEY = "animeverse:theme";
+function setTheme(theme, save = true) {
+  const dark = theme === "dark";
+  document.documentElement.classList.toggle("dark", dark);
+  const btn = $("#themeToggle");
+  if (btn) {
+    btn.textContent = dark ? "☀️" : "🌙";
+    btn.setAttribute("aria-label", dark ? "Switch to light theme" : "Switch to dark theme");
+  }
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", dark ? "#16130d" : "#574A24");
+  if (save) { try { localStorage.setItem(THEME_KEY, theme); } catch {} }
+}
+function applyStoredTheme() {
+  let theme;
+  try { theme = localStorage.getItem(THEME_KEY); } catch {}
+  if (!theme) theme = window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  setTheme(theme, false);
+}
+
+/* ---------- Favourites (saved in this browser) ---------- */
+const FAV_KEY = "animeverse:favs";
+function loadFavs() {
+  try { return JSON.parse(localStorage.getItem(FAV_KEY)) || []; } catch { return []; }
+}
+function saveFavs(list) {
+  try { localStorage.setItem(FAV_KEY, JSON.stringify(list)); } catch {}
+}
+function isFav(type, id) {
+  return loadFavs().some((f) => f.type === type && String(f.id) === String(id));
+}
+function toggleFav(obj) {
+  const list = loadFavs();
+  const i = list.findIndex((f) => f.type === obj.type && String(f.id) === String(obj.id));
+  const added = i < 0;
+  if (added) list.unshift(obj); else list.splice(i, 1);
+  saveFavs(list);
+  updateFavNav();
+  return added;
+}
+function favButton(type, id, name, img, sub) {
+  const on = isFav(type, id);
+  return `<button class="fav-btn ${on ? "on" : ""}" type="button"
+    data-fav-type="${type}" data-fav-id="${escapeHtml(String(id))}"
+    data-fav-name="${escapeHtml(name || "")}" data-fav-img="${escapeHtml(img || "")}"
+    data-fav-sub="${escapeHtml(sub || "")}"
+    aria-pressed="${on}" aria-label="${on ? "Remove from" : "Add to"} My List">${on ? "★" : "☆"}</button>`;
+}
+function updateFavNav() {
+  const btn = document.querySelector('#mainNav button[data-view="favorites"] span:last-child');
+  if (btn) { const n = loadFavs().length; btn.textContent = n ? `My List (${n})` : "My List"; }
+}
+
+/* ---------- Loading skeletons ---------- */
+function skeletonGrid(kind, n) {
+  const cardKind = kind === "anime" ? "anime" : kind === "news" ? "news" : "";
+  const card = `<div class="skel ${cardKind}"><span class="shimmer"></span>` +
+    `<div class="pad"><span class="skel-line"></span><span class="skel-line short"></span></div></div>`;
+  return `<div class="skeleton-grid ${kind}">${Array.from({ length: n }, () => card).join("")}</div>`;
+}
+function retryBox(message, retryFnName) {
+  return `<div class="retry-box"><p class="error">⚠ ${escapeHtml(message)}</p>
+    <button class="btn" type="button" onclick="${retryFnName}">↻ Try again</button></div>`;
+}
+
+/* ---------- Toast + copy-to-clipboard ---------- */
+let _toastTimer = null;
+function toast(msg) {
+  let el = document.querySelector(".toast");
+  if (!el) { el = document.createElement("div"); el.className = "toast"; document.body.appendChild(el); }
+  el.textContent = msg;
+  requestAnimationFrame(() => el.classList.add("show"));
+  clearTimeout(_toastTimer);
+  _toastTimer = setTimeout(() => el.classList.remove("show"), 2200);
+}
+async function copyLink(hash, label = "Link copied to clipboard") {
+  const url = location.origin + location.pathname + hash;
+  try { await navigator.clipboard.writeText(url); toast(label); }
+  catch { toast(url); }
+}
+
+/* ---------- Recently viewed (saved in this browser) ---------- */
+const RECENT_KEY = "animeverse:recent";
+function pushRecent(item) {
+  let list = [];
+  try { list = JSON.parse(localStorage.getItem(RECENT_KEY)) || []; } catch {}
+  list = list.filter((x) => !(x.type === item.type && String(x.id) === String(item.id)));
+  list.unshift({ ...item, time: Date.now() });
+  list = list.slice(0, 12);
+  try { localStorage.setItem(RECENT_KEY, JSON.stringify(list)); } catch {}
+  renderRecent();
+}
+function renderRecent() {
+  const sec = $("#recentSection"), strip = $("#recentStrip");
+  if (!sec || !strip) return;
+  let list = [];
+  try { list = JSON.parse(localStorage.getItem(RECENT_KEY)) || []; } catch {}
+  if (!list.length) { sec.hidden = true; return; }
+  sec.hidden = false;
+  strip.innerHTML = list.map((x) => `
+    <button class="recent-item" ${x.type === "char" ? `data-char="${escapeHtml(String(x.id))}"` : `data-anime="${escapeHtml(String(x.id))}"`}
+            type="button" aria-label="Open ${escapeHtml(x.name)}">
+      <img src="${escapeHtml(x.img || "")}" alt="" loading="lazy" />
+      <span class="rn">${escapeHtml(x.name)}<span class="rk">${x.type === "char" ? "Character" : "Anime"}</span></span>
+    </button>`).join("");
+}
+
+/* ---------- Identify history + usage counter ---------- */
+const IDHIST_KEY = "animeverse:idhist";
+const IDCOUNT_KEY = "animeverse:idcount";
+function makeThumb(file) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    img.onload = () => {
+      const size = 64;
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = size;
+      const ctx = canvas.getContext("2d");
+      const scale = Math.max(size / img.width, size / img.height);
+      const w = img.width * scale, h = img.height * scale;
+      ctx.drawImage(img, (size - w) / 2, (size - h) / 2, w, h);
+      URL.revokeObjectURL(url);
+      try { resolve(canvas.toDataURL("image/jpeg", 0.7)); } catch { resolve(""); }
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); resolve(""); };
+    img.src = url;
+  });
+}
+function pushIdentifyHistory(entry) {
+  let list = [];
+  try { list = JSON.parse(localStorage.getItem(IDHIST_KEY)) || []; } catch {}
+  list.unshift({ ...entry, time: Date.now() });
+  list = list.slice(0, 8);
+  try { localStorage.setItem(IDHIST_KEY, JSON.stringify(list)); } catch {}
+  try { localStorage.setItem(IDCOUNT_KEY, String((Number(localStorage.getItem(IDCOUNT_KEY)) || 0) + 1)); } catch {}
+  renderIdentifyHistory();
+}
+function renderIdentifyHistory() {
+  const sec = $("#identifyHistory");
+  if (!sec) return;
+  let list = [];
+  try { list = JSON.parse(localStorage.getItem(IDHIST_KEY)) || []; } catch {}
+  const count = Number(localStorage.getItem(IDCOUNT_KEY)) || 0;
+  if (!list.length) { sec.hidden = true; return; }
+  sec.hidden = false;
+  sec.innerHTML = `<h3>Recent identifications</h3>
+    <p class="ih-count">You've identified ${count} character${count === 1 ? "" : "s"} on this device.</p>
+    <div class="ih-row">${list.map((x) => `
+      <button class="ih-item" type="button" data-id-anime="${escapeHtml(x.anime || "")}" data-id-char="${escapeHtml(x.character || "")}">
+        ${x.thumb ? `<img src="${escapeHtml(x.thumb)}" alt="" />` : ""}
+        <span><span class="ihn">${escapeHtml(x.character || "Unknown")}</span>
+        <span class="ihs">${escapeHtml(x.anime || "")}</span></span>
+      </button>`).join("")}</div>`;
+}
+
 function escapeHtml(str = "") {
   return String(str)
     .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
@@ -70,14 +228,47 @@ function displayTitle(title) {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let onRateLimit = null;   // optional callback(seconds) to show a "waiting" message
 
+/* Cache AniList responses (they're read-only) so re-visiting a view, re-opening
+   a character, or retrying after a rate-limit is instant and spares the API. */
+const QCACHE_TTL = 10 * 60 * 1000;   // 10 minutes
+const _qmem = new Map();
+function _qhash(str) { let h = 0; for (let i = 0; i < str.length; i++) h = (h * 31 + str.charCodeAt(i)) | 0; return "av:q:" + h; }
+function _qget(key) {
+  const m = _qmem.get(key);
+  if (m && Date.now() - m.t < QCACHE_TTL) return m.v;
+  try {
+    const s = sessionStorage.getItem(_qhash(key));
+    if (s) { const o = JSON.parse(s); if (Date.now() - o.t < QCACHE_TTL) { _qmem.set(key, o); return o.v; } }
+  } catch {}
+  return null;
+}
+function _qset(key, v) {
+  const o = { t: Date.now(), v };
+  _qmem.set(key, o);
+  try { const s = JSON.stringify(o); if (s.length < 300000) sessionStorage.setItem(_qhash(key), s); } catch {}
+}
+
 async function anilist(query, variables = {}, attempt = 0) {
   // AniList treats an explicit null filter as "match nothing", so drop empty ones
   variables = Object.fromEntries(Object.entries(variables).filter(([, v]) => v !== null && v !== undefined && v !== ""));
-  const res = await fetch(ANILIST, {
+  const cacheKey = JSON.stringify([query, variables]);
+  if (attempt === 0) { const hit = _qget(cacheKey); if (hit) return hit; }
+  const init = {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
     body: JSON.stringify({ query, variables }),
-  });
+  };
+  let res;
+  if (anilistMode === "proxy") {
+    try {
+      res = await fetch(ANILIST_PROXY, init);
+      if (res.status === 404) throw new Error("no proxy");   // opened without server.py
+    } catch {
+      anilistMode = "direct";
+      res = null;
+    }
+  }
+  if (!res) res = await fetch(ANILIST, init);
   if (res.status === 429) {
     // AniList allows ~30-90 requests/minute. Wait and retry instead of failing.
     if (attempt >= 2) throw new Error("Too many requests. Please wait a minute and try again.");
@@ -89,6 +280,7 @@ async function anilist(query, variables = {}, attempt = 0) {
   }
   const json = await res.json();
   if (json.errors) throw new Error(json.errors[0].message);
+  _qset(cacheKey, json.data);
   return json.data;
 }
 
@@ -107,6 +299,12 @@ query ($id: Int, $search: String, $page: Int, $perPage: Int) {
     averageScore
     genres
     isAdult
+    relations {
+      edges { relationType node { id type title { romaji english } coverImage { medium } format } }
+    }
+    recommendations(perPage: 10, sort: RATING_DESC) {
+      nodes { mediaRecommendation { id type title { romaji english } coverImage { medium } format } }
+    }
     characters(page: $page, perPage: $perPage, sort: [ROLE, RELEVANCE, ID]) {
       pageInfo { hasNextPage }
       edges {
@@ -133,8 +331,27 @@ query ($id: Int) {
     media(perPage: 8, sort: POPULARITY_DESC, type: ANIME) {
       edges {
         characterRole
-        voiceActors(language: JAPANESE) { name { full } }
+        voiceActors(language: JAPANESE) { id name { full } }
         node { id title { romaji english } coverImage { medium } }
+      }
+    }
+  }
+}`;
+
+const STAFF_QUERY = `
+query ($id: Int) {
+  Staff(id: $id) {
+    id
+    name { full native }
+    image { large }
+    languageV2
+    primaryOccupations
+    description(asHtml: false)
+    siteUrl
+    characters(perPage: 18, sort: FAVOURITES_DESC) {
+      edges {
+        node { id name { full } image { medium } }
+        media { title { romaji english } }
       }
     }
   }
@@ -160,8 +377,8 @@ async function fetchAnimePage({ id, search }, page) {
 async function selectAnime(target) {
   const token = ++state.requestToken;
   setActiveTab(target.id);
-  $("#charGrid").innerHTML = "";
-  $("#status").innerHTML = '<div class="spinner"></div>';
+  $("#charGrid").innerHTML = skeletonGrid("chars", 12);
+  $("#status").textContent = "";
   $("#loadMore").hidden = $("#loadAll").hidden = true;
 
   try {
@@ -182,6 +399,8 @@ async function selectAnime(target) {
     applyTheme(info);
     renderHero(info);
     renderCharacters();
+    pushRecent({ type: "anime", id: info.id, name: displayTitle(info.title), img: info.coverImage?.extraLarge });
+    if (currentView === "characters") setHash("#characters/" + info.id);
     return info;
   } catch (err) {
     if (token !== state.requestToken) return;
@@ -306,12 +525,48 @@ function renderHero(info) {
   hero.style.animation = "none";
   void hero.offsetWidth;  // restart animation
   hero.style.animation = "";
+  renderRelated(info);
+}
+
+function relatedCard(m, tag) {
+  const title = displayTitle(m.title);
+  return `<button class="related-card" type="button" data-anime="${m.id}" aria-label="Open ${escapeHtml(title)}">
+    ${tag ? `<span class="rtag">${escapeHtml(tag)}</span>` : ""}
+    <img src="${escapeHtml(m.coverImage?.medium || "")}" alt="" loading="lazy" />
+    <span class="rn">${escapeHtml(title)}</span>
+  </button>`;
+}
+
+const REL_LABEL = { PREQUEL: "Prequel", SEQUEL: "Sequel", SIDE_STORY: "Side story", SPIN_OFF: "Spin-off",
+  PARENT: "Parent", ALTERNATIVE: "Alternative", SUMMARY: "Summary", CHARACTER: "Shares cast" };
+
+function renderRelated(info) {
+  const wrap = $("#relatedWrap");
+  if (!wrap) return;
+  const seen = new Set([info.id]);
+  const relations = (info.relations?.edges || [])
+    .filter((e) => e.node?.type === "ANIME" && e.node.id && !seen.has(e.node.id) && seen.add(e.node.id))
+    .map((e) => ({ m: e.node, tag: REL_LABEL[e.relationType] || null }))
+    .slice(0, 12);
+  const recs = (info.recommendations?.nodes || [])
+    .map((n) => n.mediaRecommendation)
+    .filter((m) => m && m.type === "ANIME" && m.id && !seen.has(m.id) && seen.add(m.id))
+    .map((m) => ({ m, tag: null }))
+    .slice(0, 12);
+
+  wrap.innerHTML =
+    (relations.length ? `<div class="related-block"><h3>🔗 Related anime</h3>
+       <div class="related-row">${relations.map((r) => relatedCard(r.m, r.tag)).join("")}</div></div>` : "") +
+    (recs.length ? `<div class="related-block"><h3>👍 If you liked this…</h3>
+       <div class="related-row">${recs.map((r) => relatedCard(r.m, r.tag)).join("")}</div></div>` : "");
 }
 
 function characterCard(edge, i = 0) {
   const c = edge.node;
   return `
-    <article class="card" data-char="${c.id}" style="animation-delay:${Math.min(i, 20) * 30}ms">
+    <article class="card" data-char="${c.id}" tabindex="0" role="button"
+             aria-label="Open details for ${escapeHtml(c.name.full)}" style="animation-delay:${Math.min(i, 20) * 30}ms">
+      ${favButton("char", c.id, c.name.full, c.image?.large, c.name.native || edge.role)}
       <span class="badge ${edge.role}">${escapeHtml(edge.role)}</span>
       <img src="${escapeHtml(c.image?.large || "")}" alt="${escapeHtml(c.name.full)}" loading="lazy" />
       <div class="info">
@@ -338,6 +593,23 @@ function renderCharacters() {
 }
 
 /* ---------- Character details modal ---------- */
+// Light markdown → safe HTML for Claude's text answers.
+function mdLite(text) {
+  return escapeHtml(text || "").split(/\n{2,}/).map((block) =>
+    `<p>${block.replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/\n/g, "<br>")}</p>`).join("");
+}
+
+async function getCharacter(id) {
+  let c = characterCache.get(id);
+  if (!c) { c = (await anilist(CHARACTER_QUERY, { id })).Character; characterCache.set(id, c); }
+  return c;
+}
+
+function primaryAnimeName(c) {
+  if (state.anime && state.characters.some((e) => e.node.id === c.id)) return displayTitle(state.anime.title);
+  return displayTitle(c.media?.edges?.[0]?.node.title || {});
+}
+
 async function openCharacter(id) {
   const modal = $("#modal");
   const content = $("#modalContent");
@@ -346,11 +618,10 @@ async function openCharacter(id) {
   content.innerHTML = '<div class="spinner"></div>';
 
   try {
-    let c = characterCache.get(id);
-    if (!c) {
-      c = (await anilist(CHARACTER_QUERY, { id })).Character;
-      characterCache.set(id, c);
-    }
+    const c = await getCharacter(id);
+    pushRecent({ type: "char", id: c.id, name: c.name.full, img: c.image?.large });
+    setHash("#character/" + c.id);
+    const animeName = primaryAnimeName(c);
     const dob = c.dateOfBirth;
     const months = ["", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     const birthday = dob?.month ? `${dob.day || ""} ${months[dob.month]}${dob.year ? " " + dob.year : ""}`.trim() : null;
@@ -360,8 +631,9 @@ async function openCharacter(id) {
       ["Blood type", c.bloodType], ["Favourites", c.favourites?.toLocaleString()],
     ].filter(([, v]) => v);
 
-    const vas = new Set();
-    c.media.edges.forEach((e) => e.voiceActors.forEach((v) => vas.add(v.name.full)));
+    const vaMap = new Map();
+    c.media.edges.forEach((e) => e.voiceActors.forEach((v) => { if (v?.id && !vaMap.has(v.id)) vaMap.set(v.id, v.name.full); }));
+    const vaList = [...vaMap].slice(0, 3);
 
     content.innerHTML = `
       <div class="char-detail">
@@ -371,7 +643,7 @@ async function openCharacter(id) {
           <div class="native">${escapeHtml(c.name.native || "")}
             ${c.name.alternative?.filter(Boolean).length ? " · aka " + escapeHtml(c.name.alternative.filter(Boolean).join(", ")) : ""}</div>
           <div class="facts">${facts.map(([k, v]) => `<div><b>${k}</b>${escapeHtml(v)}</div>`).join("")}
-            ${vas.size ? `<div><b>Voice (JP)</b>${escapeHtml([...vas].slice(0, 2).join(", "))}</div>` : ""}
+            ${vaList.length ? `<div><b>Voice (JP)</b>${vaList.map(([vid, n]) => `<span class="va-link" data-staff="${vid}" tabindex="0" role="button">${escapeHtml(n)}</span>`).join(", ")}</div>` : ""}
           </div>
           <div class="bio">${cleanDescription(c.description)}</div>
           <div class="section-label">Appears in</div>
@@ -382,15 +654,138 @@ async function openCharacter(id) {
                 <span>${escapeHtml(displayTitle(e.node.title))}<br><small>${escapeHtml(e.characterRole)}</small></span>
               </a>`).join("")}
           </div>
-          <p style="margin-top:1rem"><a href="${escapeHtml(c.siteUrl)}" target="_blank" rel="noopener">View full profile on AniList →</a></p>
+          <p style="margin-top:1rem"><a href="${escapeHtml(c.siteUrl)}" target="_blank" rel="noopener">View full profile on AniList →</a>
+            <button class="btn btn-outline share-char" data-id="${c.id}" type="button">🔗 Share</button>
+            <button class="btn btn-outline add-compare" data-id="${c.id}" data-name="${escapeHtml(c.name.full)}"
+              data-img="${escapeHtml(c.image.large)}" data-anime-name="${escapeHtml(animeName)}" type="button">⚖ Compare</button></p>
         </div>
       </div>
+      <section class="ask-claude" id="askClaude">
+        <h3 class="ab-title">💬 Ask about ${escapeHtml(c.name.full)}</h3>
+        <div class="ask-chips">
+          <button class="ask-chip" type="button" data-ask="What is their personality like?">Personality</button>
+          <button class="ask-chip" type="button" data-ask="Give a spoiler-free overview of their powers and abilities.">Powers (no spoilers)</button>
+          <button class="ask-chip" type="button" data-ask="Who are their main allies and rivals?">Allies &amp; rivals</button>
+          <button class="ask-chip" type="button" data-ask="Why are they popular with fans?">Why popular?</button>
+        </div>
+        <form class="ask-form" id="askForm">
+          <input id="askInput" type="text" maxlength="500" autocomplete="off"
+                 placeholder="Ask anything about ${escapeHtml(c.name.full)}…" aria-label="Ask about this character" />
+          <button class="btn" type="submit">Ask Claude</button>
+        </form>
+        <div class="ask-answer" id="askAnswer"></div>
+      </section>
       <section class="abilities" id="abilities">
         <h3 class="ab-title">⚔️ Abilities &amp; Attacks</h3>
         <div class="spinner"></div>
         <p class="status">Searching the fan wiki for ${escapeHtml(c.name.full)}'s powers and techniques…</p>
       </section>`;
     loadAbilities(c);
+    wireAsk(c.name.full, animeName);
+  } catch (err) {
+    content.innerHTML = `<p class="error">⚠ ${escapeHtml(err.message)}</p>`;
+  }
+}
+
+/* ---------- Ask Claude about a character ---------- */
+function wireAsk(character, anime) {
+  const form = $("#askForm"), input = $("#askInput");
+  if (!form) return;
+  form.addEventListener("submit", (e) => { e.preventDefault(); askClaude(input.value.trim(), character, anime); });
+  document.querySelectorAll("#askClaude .ask-chip").forEach((chip) => {
+    chip.addEventListener("click", () => { input.value = chip.dataset.ask; askClaude(chip.dataset.ask, character, anime); });
+  });
+}
+
+async function askClaude(question, character, anime) {
+  const ans = $("#askAnswer");
+  if (!ans || !question) return;
+  ans.innerHTML = '<div class="spinner"></div><p class="status" style="text-align:center">Claude is thinking…</p>';
+  try {
+    const res = await fetch("/api/ask", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: "qa", question, character, anime }),
+    });
+    const data = await res.json();
+    if (!data.ok) throw new Error(data.reason || "Couldn't get an answer.");
+    ans.innerHTML = `<div class="answer-box">${mdLite(data.answer)}</div>`;
+  } catch (err) {
+    ans.innerHTML = `<p class="error">⚠ ${escapeHtml(err.message)}</p>`;
+  }
+}
+
+/* ---------- Compare two characters (with Claude's breakdown) ---------- */
+let comparePick = [];
+function addCompare(obj) {
+  if (comparePick.some((p) => String(p.id) === String(obj.id))) { toast(obj.name + " is already in compare"); return; }
+  comparePick.push(obj);
+  if (comparePick.length > 2) comparePick.shift();
+  renderCompareTray();
+  toast(comparePick.length < 2 ? "Added — pick one more to compare" : "Two picked — hit Compare →");
+}
+function renderCompareTray() {
+  const tray = $("#compareTray");
+  if (!tray) return;
+  if (!comparePick.length) { tray.hidden = true; tray.innerHTML = ""; return; }
+  tray.hidden = false;
+  tray.innerHTML =
+    `<span class="ct-label">⚖ Compare</span>` +
+    comparePick.map((p, i) => `<span class="ct-chip"><img src="${escapeHtml(p.img || "")}" alt="" />${escapeHtml(p.name)}
+      <button class="ct-x" type="button" data-cmp-remove="${i}" aria-label="Remove ${escapeHtml(p.name)}">×</button></span>`).join("") +
+    (comparePick.length >= 2 ? `<button class="btn" id="compareGo" type="button">Compare →</button>`
+                             : `<span class="ct-hint">pick one more</span>`) +
+    `<button class="btn btn-outline" id="compareClear" type="button">Clear</button>`;
+  $("#compareGo")?.addEventListener("click", openCompare);
+  $("#compareClear")?.addEventListener("click", () => { comparePick = []; renderCompareTray(); });
+  tray.querySelectorAll("[data-cmp-remove]").forEach((b) =>
+    b.addEventListener("click", () => { comparePick.splice(Number(b.dataset.cmpRemove), 1); renderCompareTray(); }));
+}
+
+function compareColumn(c) {
+  const fav = c.favourites?.toLocaleString();
+  const appears = c.media?.edges?.length || 0;
+  const top = displayTitle(c.media?.edges?.[0]?.node.title || {});
+  return `
+    <div class="cmp-col">
+      <img src="${escapeHtml(c.image.large)}" alt="${escapeHtml(c.name.full)}" />
+      <h3 data-char="${c.id}" role="button" tabindex="0">${escapeHtml(c.name.full)}</h3>
+      <div class="native">${escapeHtml(c.name.native || "")}</div>
+      <ul class="cmp-facts">
+        <li><b>Top anime</b> ${escapeHtml(top)}</li>
+        <li><b>Gender</b> ${escapeHtml(c.gender || "—")}</li>
+        <li><b>Age</b> ${escapeHtml(c.age || "—")}</li>
+        <li><b>Favourites</b> ${escapeHtml(fav || "—")}</li>
+        <li><b>Appears in</b> ${appears} anime</li>
+      </ul>
+    </div>`;
+}
+
+async function openCompare() {
+  if (comparePick.length < 2) return;
+  const [a, b] = comparePick;
+  const modal = $("#modal"), content = $("#modalContent");
+  modal.hidden = false;
+  document.body.style.overflow = "hidden";
+  content.innerHTML = '<div class="spinner"></div>';
+  try {
+    const [ca, cb] = await Promise.all([getCharacter(a.id), getCharacter(b.id)]);
+    content.innerHTML = `
+      <h2 class="cmp-title">⚔️ ${escapeHtml(ca.name.full)} vs ${escapeHtml(cb.name.full)}</h2>
+      <div class="cmp-grid">${compareColumn(ca)}${compareColumn(cb)}</div>
+      <section class="abilities"><h3 class="ab-title">🤖 Claude's comparison</h3>
+        <div id="compareAnalysis"><div class="spinner"></div>
+          <p class="status" style="text-align:center">Claude is comparing them…</p></div></section>`;
+    const box = $("#compareAnalysis");
+    const res = await fetch("/api/ask", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: "compare", character: ca.name.full, anime: a.anime, characterB: cb.name.full, animeB: b.anime }),
+    });
+    const data = await res.json();
+    box.innerHTML = data.ok
+      ? `<div class="answer-box">${mdLite(data.answer)}</div>`
+      : `<p class="error">⚠ ${escapeHtml(data.reason || "Comparison unavailable.")}</p>`;
   } catch (err) {
     content.innerHTML = `<p class="error">⚠ ${escapeHtml(err.message)}</p>`;
   }
@@ -546,6 +941,43 @@ function renderAbilities(data, c) {
 function closeModal() {
   $("#modal").hidden = true;
   document.body.style.overflow = "";
+  if (parseHash().head === "character") setHash("#" + (VIEW_TO_HASH[currentView] || currentView));
+}
+
+/* ---------- Voice-actor / staff detail (shown in the same modal) ---------- */
+async function openStaff(id) {
+  const modal = $("#modal"), content = $("#modalContent");
+  modal.hidden = false;
+  document.body.style.overflow = "hidden";
+  content.innerHTML = '<div class="spinner"></div>';
+  try {
+    const s = (await anilist(STAFF_QUERY, { id })).Staff;
+    const roles = (s.characters?.edges || []).filter((e) => e.node?.image?.medium);
+    content.innerHTML = `
+      <div class="char-detail">
+        <img src="${escapeHtml(s.image?.large || "")}" alt="${escapeHtml(s.name.full)}" />
+        <div class="body">
+          <h2>${escapeHtml(s.name.full)}</h2>
+          <div class="native">${escapeHtml(s.name.native || "")}${
+            s.primaryOccupations?.length ? " · " + escapeHtml(s.primaryOccupations.join(", ")) : ""}</div>
+          <div class="bio">${cleanDescription(s.description)}</div>
+          <p style="margin-top:1rem"><a href="${escapeHtml(s.siteUrl || "#")}" target="_blank" rel="noopener">View on AniList →</a></p>
+        </div>
+      </div>
+      <section class="abilities">
+        <h3 class="ab-title">🎙️ Notable roles</h3>
+        <div class="staff-roles">${
+          roles.length ? roles.slice(0, 18).map((e) => `
+            <article class="card" data-char="${e.node.id}" tabindex="0" role="button" aria-label="Open ${escapeHtml(e.node.name.full)}">
+              <img src="${escapeHtml(e.node.image.medium)}" alt="${escapeHtml(e.node.name.full)}" loading="lazy" />
+              <div class="info"><div class="name">${escapeHtml(e.node.name.full)}</div>
+                <div class="native">${escapeHtml(displayTitle(e.media?.[0]?.title || {}))}</div></div>
+            </article>`).join("") : '<p class="status">No role data available.</p>'
+        }</div>
+      </section>`;
+  } catch (err) {
+    content.innerHTML = `<p class="error">⚠ ${escapeHtml(err.message)}</p>`;
+  }
 }
 
 /* ---------- Picture upload → identify anime & characters ---------- */
@@ -618,84 +1050,211 @@ async function identifyImage(file) {
       } Try a clearer picture of a single character.</p>`;
       return;
     }
-
-    const conf = data.confidence || 0;
-    const low = conf < 55;
-    const mid = conf >= 55 && conf < 80;
-    const aka = (data.alsoKnownAs || []).filter((a) => normName(a) !== normName(data.character));
-
-    out.innerHTML = `
-      <div class="match">
-        <div>
-          <h3>${escapeHtml(data.character || "Unknown character")}</h3>
-          <div class="meta">${data.anime ? "from " + escapeHtml(data.anime) : ""}${
-            aka.length ? ` · also known as ${escapeHtml(aka.join(", "))}` : ""
-          }</div>
-          <div>Claude's confidence: <b>${conf}%</b></div>
-          <div class="similarity"><div style="width:${conf}%"></div></div>
-          ${data.description ? `<p class="status" style="text-align:left">${escapeHtml(data.description)}</p>` : ""}
-          ${low
-            ? '<p class="error">Low confidence — this is a guess. A clearer, face-on picture of one character helps.</p>'
-            : mid
-              ? '<p class="error" style="color:#ffcf66">Fairly sure, but double-check. The anime and characters below are from this best guess.</p>'
-              : ""}
-          ${data.note ? `<p class="status" style="text-align:left"><em>${escapeHtml(data.note)}</em></p>` : ""}
-          <div id="matchAction"></div>
-        </div>
-      </div>
-      <div id="matchCharsWrap"></div>`;
-
-    // Switch the whole site (background + character list) to the detected anime,
-    // then try to pinpoint the exact character and offer a one-click open.
-    if (!data.anime) return;
-    const wrap = $("#matchCharsWrap");
-    wrap.innerHTML = '<div class="spinner"></div>';
-    const info = await selectAnime({ search: data.anime });
-    if (!info) {
-      wrap.innerHTML = `<p class="status">Couldn't open "${escapeHtml(data.anime)}" in the catalogue, but the name above should help you search.</p>`;
-      return;
+    await renderIdentifyResult(data);
+    if (data.character) {
+      const thumb = await makeThumb(file).catch(() => "");
+      pushIdentifyHistory({ character: data.character, anime: data.anime, thumb });
     }
-
-    const match = findCharacterEdge(data.character, data.alsoKnownAs);
-    if (match) {
-      const act = $("#matchAction");
-      if (act) act.innerHTML = `<button class="btn primary" id="openMatch" style="margin-top:.6rem">Read about ${escapeHtml(match.node.name.full)} →</button>`;
-      $("#openMatch")?.addEventListener("click", () => openCharacter(match.node.id));
-    }
-
-    const ordered = state.characters
-      .filter((e) => e.role === "MAIN")
-      .concat(state.characters.filter((e) => e.role !== "MAIN"));
-    const mains = (match ? [match, ...ordered.filter((e) => e.node.id !== match.node.id)] : ordered).slice(0, 12);
-    wrap.innerHTML = `
-      <p class="status" style="text-align:left">${
-        match ? "Found them below (first). Other characters from this anime:" : "Characters from this anime — click one to read about them:"
-      }</p>
-      <div class="mini-grid">${
-        mains.length ? mains.map(characterCard).join("") : '<p class="status">No character data available for this anime.</p>'
-      }</div>`;
   } catch (err) {
     out.innerHTML = `<p class="error">⚠ ${escapeHtml(err.message)}</p>`;
   }
 }
 
-/* ---------- Views (Home / Characters / All Anime / News / Identify) ---------- */
+// Render a single identification (Claude's best guess, or an alternative the
+// user clicked), then switch the site to that anime and pinpoint the character.
+async function renderIdentifyResult(data) {
+  const out = $("#uploadResult");
+  const conf = typeof data.confidence === "number" ? data.confidence : null;
+  const low = conf !== null && conf < 55;
+  const mid = conf !== null && conf >= 55 && conf < 80;
+  const aka = (data.alsoKnownAs || []).filter((a) => normName(a) !== normName(data.character));
+  const alts = (data.alternatives || []).filter((a) => a && a.character);
+
+  out.innerHTML = `
+    <div class="match">
+      <div>
+        <h3>${escapeHtml(data.character || "Unknown character")}</h3>
+        <div class="meta">${data.anime ? "from " + escapeHtml(data.anime) : ""}${
+          aka.length ? ` · also known as ${escapeHtml(aka.join(", "))}` : ""
+        }</div>
+        ${conf !== null ? `<div>Claude's confidence: <b>${conf}%</b></div>
+          <div class="similarity"><div style="width:${conf}%"></div></div>` : ""}
+        ${data.description ? `<p class="status" style="text-align:left">${escapeHtml(data.description)}</p>` : ""}
+        ${low
+          ? '<p class="error">Low confidence — this is a guess. A clearer, face-on picture of one character helps.</p>'
+          : mid
+            ? '<p class="error" style="color:#c98a00">Fairly sure, but double-check. The anime and characters below are from this best guess.</p>'
+            : ""}
+        ${data.note ? `<p class="status" style="text-align:left"><em>${escapeHtml(data.note)}</em></p>` : ""}
+        ${alts.length ? `<div class="alt-guesses"><p class="status">Not who you meant? Other possibilities:</p>${
+          alts.map((a) => `<button class="alt-chip" type="button" data-alt-char="${escapeHtml(a.character)}" data-alt-anime="${escapeHtml(a.anime || "")}">${
+            escapeHtml(a.character)}${a.anime ? ` <small>· ${escapeHtml(a.anime)}</small>` : ""}${
+            typeof a.confidence === "number" && a.confidence ? ` <small>${a.confidence}%</small>` : ""}</button>`).join("")
+        }</div>` : ""}
+        <div id="matchAction"></div>
+      </div>
+    </div>
+    <div id="matchCharsWrap"></div>`;
+
+  if (!data.anime) return;
+  const wrap = $("#matchCharsWrap");
+  wrap.innerHTML = skeletonGrid("chars", 6);
+  const info = await selectAnime({ search: data.anime });
+  if (!info) {
+    wrap.innerHTML = `<p class="status">Couldn't open "${escapeHtml(data.anime)}" in the catalogue, but the name above should help you search.</p>`;
+    return;
+  }
+
+  const match = findCharacterEdge(data.character, data.alsoKnownAs);
+  if (match) {
+    const act = $("#matchAction");
+    if (act) act.innerHTML = `<button class="btn primary" id="openMatch" style="margin-top:.6rem">Read about ${escapeHtml(match.node.name.full)} →</button>`;
+    $("#openMatch")?.addEventListener("click", () => openCharacter(match.node.id));
+  }
+
+  const ordered = state.characters
+    .filter((e) => e.role === "MAIN")
+    .concat(state.characters.filter((e) => e.role !== "MAIN"));
+  const mains = (match ? [match, ...ordered.filter((e) => e.node.id !== match.node.id)] : ordered).slice(0, 12);
+  wrap.innerHTML = `
+    <p class="status" style="text-align:left">${
+      match ? "Found them below (first). Other characters from this anime:" : "Characters from this anime — click one to read about them:"
+    }</p>
+    <div class="mini-grid">${
+      mains.length ? mains.map(characterCard).join("") : '<p class="status">No character data available for this anime.</p>'
+    }</div>`;
+}
+
+/* ---------- My List (favourites) ---------- */
+function favCard(f) {
+  const isChar = f.type === "char";
+  return `
+    <article class="card${isChar ? "" : " anime-card"}" ${isChar ? `data-char="${escapeHtml(String(f.id))}"` : `data-anime="${escapeHtml(String(f.id))}"`}
+             tabindex="0" role="button" aria-label="Open ${escapeHtml(f.name)}">
+      ${favButton(f.type, f.id, f.name, f.img, f.sub)}
+      <img src="${escapeHtml(f.img || "")}" alt="${escapeHtml(f.name)}" loading="lazy" />
+      <div class="info">
+        <div class="name">${escapeHtml(f.name)}</div>
+        <div class="${isChar ? "native" : "meta"}">${escapeHtml(f.sub || "")}</div>
+      </div>
+    </article>`;
+}
+
+let favFilter = "";
+function favMatch(f) {
+  const q = favFilter.toLowerCase();
+  return !q || (f.name || "").toLowerCase().includes(q) || (f.sub || "").toLowerCase().includes(q);
+}
+function renderFavGrids() {
+  const grids = $("#favGrids");
+  if (!grids) return;
+  const favs = loadFavs();
+  const anime = favs.filter((f) => f.type === "anime" && favMatch(f));
+  const chars = favs.filter((f) => f.type === "char" && favMatch(f));
+  grids.innerHTML =
+    (anime.length ? `<div class="fav-section-label">Anime (${anime.length})</div>
+       <div class="anime-grid">${anime.map(favCard).join("")}</div>` : "") +
+    (chars.length ? `<div class="fav-section-label">Characters (${chars.length})</div>
+       <div class="grid">${chars.map(favCard).join("")}</div>` : "") +
+    (!anime.length && !chars.length ? '<p class="status">Nothing matches your filter.</p>' : "");
+}
+function exportFavs() {
+  const blob = new Blob([JSON.stringify(loadFavs(), null, 2)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "animeverse-list.json";
+  a.click();
+  URL.revokeObjectURL(a.href);
+  toast("List exported");
+}
+function importFavs(e) {
+  const file = e.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const incoming = JSON.parse(reader.result);
+      if (!Array.isArray(incoming)) throw new Error();
+      const list = loadFavs();
+      let added = 0;
+      incoming.forEach((f) => {
+        if (f && f.type && f.id && !list.some((x) => x.type === f.type && String(x.id) === String(f.id))) {
+          list.push({ type: f.type, id: f.id, name: f.name || "", img: f.img || "", sub: f.sub || "" });
+          added++;
+        }
+      });
+      saveFavs(list);
+      updateFavNav();
+      renderFavorites();
+      toast(added ? `Imported ${added} item${added === 1 ? "" : "s"}` : "Nothing new to import");
+    } catch { toast("Couldn't read that file"); }
+  };
+  reader.readAsText(file);
+  e.target.value = "";
+}
+function renderFavorites() {
+  const favs = loadFavs();
+  const box = $("#favContent");
+  if (!box) return;
+  if (!favs.length) {
+    box.innerHTML = `<div class="empty-list"><span class="big">⭐</span>
+      Your list is empty.<br>Click the ★ on any character or anime card to save it here.</div>`;
+    return;
+  }
+  box.innerHTML = `
+    <div class="fav-toolbar">
+      <input type="text" id="favFilter" placeholder="Filter your list…" aria-label="Filter My List" />
+      <span class="count">${favs.length} saved</span>
+      <button class="btn btn-outline" id="favExport" type="button">⬇ Export</button>
+      <button class="btn btn-outline" id="favImport" type="button">⬆ Import</button>
+      <input type="file" id="favImportFile" accept="application/json" hidden />
+    </div>
+    <div id="favGrids"></div>`;
+  const fi = $("#favFilter");
+  fi.value = favFilter;
+  fi.addEventListener("input", () => { favFilter = fi.value.trim(); renderFavGrids(); });
+  $("#favExport").addEventListener("click", exportFavs);
+  $("#favImport").addEventListener("click", () => $("#favImportFile").click());
+  $("#favImportFile").addEventListener("change", importFavs);
+  renderFavGrids();
+}
+
+/* ---------- Views (Home / Characters / All Anime / News / Identify / My List) ---------- */
 let currentView = "home";
 // Map a URL hash (#characters, #identify…) to a view name, and back.
-const HASH_TO_VIEW = { home: "home", characters: "characters", browse: "browse", news: "news", upload: "upload", identify: "upload" };
-const VIEW_TO_HASH = { home: "home", characters: "characters", browse: "browse", news: "news", upload: "identify" };
-function viewFromHash() { return HASH_TO_VIEW[location.hash.slice(1).toLowerCase()]; }
+const HASH_TO_VIEW = { home: "home", characters: "characters", anime: "characters", browse: "browse", news: "news", upload: "upload", identify: "upload", favorites: "favorites", mylist: "favorites" };
+const VIEW_TO_HASH = { home: "home", characters: "characters", browse: "browse", news: "news", upload: "identify", favorites: "favorites" };
+
+function parseHash() {
+  const raw = decodeURIComponent(location.hash.slice(1));
+  const [head, idStr] = raw.split("/");
+  return { head: (head || "").toLowerCase(), id: idStr && /^\d+$/.test(idStr) ? Number(idStr) : null };
+}
+function setHash(hash) { if (location.hash !== hash) history.replaceState(null, "", hash || location.pathname); }
+
+// Act on the URL hash: open a specific character, a specific anime, or a view.
+function applyHash() {
+  const { head, id } = parseHash();
+  if (head === "character" && id) { openCharacter(id); return; }
+  if (!$("#modal").hidden) closeModal();
+  if ((head === "characters" || head === "anime") && id) { showView("characters"); selectAnime({ id }); return; }
+  const view = HASH_TO_VIEW[head];
+  if (view) { if (view !== currentView) showView(view); }
+  else if (!head && currentView !== "home") showView("home");
+}
 
 function showView(name) {
   const changed = name !== currentView;
   currentView = name;
-  const hash = VIEW_TO_HASH[name] || name;
-  if (location.hash.slice(1) !== hash) history.replaceState(null, "", "#" + hash);
+  const base = VIEW_TO_HASH[name] || name;
+  const cur = parseHash();
+  if (!(cur.head === base && cur.id)) setHash("#" + base);   // keep an existing id-qualified hash
   document.querySelectorAll(".view").forEach((v) => (v.hidden = v.id !== `view-${name}`));
   document.querySelectorAll("#mainNav button").forEach((b) => b.classList.toggle("active", b.dataset.view === name));
   window.scrollTo({ top: 0, behavior: "smooth" });
   if (name === "browse" && !browse.started) startBrowse();
   if (name === "news" && !news.loaded) loadNews();
+  if (name === "favorites") renderFavorites();
   if (name === "characters") {
     if (!state.anime && !state.requestToken) selectAnime({ id: CATEGORIES[0].id });
     else if (changed && state.anime) applyTheme(state.anime);
@@ -752,6 +1311,8 @@ const PERIODS = {
 
 async function loadHome() {
   const now = Math.floor(Date.now() / 1000);
+  $("#airingGrid").innerHTML = skeletonGrid("anime", 10);
+  $("#episodeList").innerHTML = skeletonGrid("news", 6);
   try {
     let page = 0, hasNext = true, all = [];
     while (hasNext && page < 8) {       // ~100-250 episodes a week → 2-5 requests
@@ -776,9 +1337,8 @@ async function loadHome() {
     showPeriod(home.period);
     renderEpisodes(true);
   } catch (err) {
-    const msg = `<p class="error">⚠ ${escapeHtml(err.message)}</p>`;
-    $("#airingGrid").innerHTML = msg;
-    $("#episodeList").innerHTML = msg;
+    $("#airingGrid").innerHTML = retryBox(err.message, "loadHome()");
+    $("#episodeList").innerHTML = "";
   }
 }
 
@@ -788,7 +1348,7 @@ async function showPeriod(period) {
   const grid = $("#airingGrid");
 
   if (!home.lists[period]) {           // month / year come from a date-range query
-    grid.innerHTML = '<div class="spinner"></div>';
+    grid.innerHTML = skeletonGrid("anime", 10);
     $("#airingMore").hidden = true;
     $("#airingNote").textContent = "";
     try {
@@ -925,21 +1485,23 @@ function startBrowse() {
   browse.vars = readBrowseFilters();
   browse.page = 0;
   browse.token++;
-  $("#animeGrid").innerHTML = "";
+  $("#animeGrid").innerHTML = skeletonGrid("anime", 12);
   $("#browseCount").textContent = "";
   browseNext();
 }
 
 async function browseNext() {
   const token = browse.token;
+  const firstLoad = browse.page === 0;
   $("#browseMore").hidden = true;
-  $("#browseStatus").innerHTML = '<div class="spinner"></div>';
+  $("#browseStatus").innerHTML = firstLoad ? "" : '<div class="spinner"></div>';
   try {
     const { Page } = await anilist(BROWSE_QUERY, { ...browse.vars, page: browse.page + 1 });
     if (token !== browse.token) return;
     browse.page++;
     browse.hasNext = Page.pageInfo.hasNextPage;
     const total = Page.pageInfo.total;   // AniList caps this at 5000
+    if (firstLoad) $("#animeGrid").innerHTML = "";   // clear the skeletons
     const start = $("#animeGrid").children.length;
     $("#animeGrid").insertAdjacentHTML("beforeend", Page.media.map((m, i) => animeCard(m, start + i)).join(""));
     const shown = start + Page.media.length;
@@ -949,18 +1511,24 @@ async function browseNext() {
     $("#browseMore").hidden = !browse.hasNext;
     $("#browseStatus").textContent = Page.media.length || start ? "" : "No anime match these filters.";
   } catch (err) {
-    if (token === browse.token) $("#browseStatus").innerHTML = `<span class="error">⚠ ${escapeHtml(err.message)}</span>`;
+    if (token === browse.token) {
+      if (firstLoad) $("#animeGrid").innerHTML = "";
+      $("#browseStatus").innerHTML = `<span class="error">⚠ ${escapeHtml(err.message)}</span>`;
+    }
   }
 }
 
 function animeCard(m, i, tag = null) {
   const meta = [m.format?.replace("_", " "), m.seasonYear, m.episodes ? `${m.episodes} ep` : null].filter(Boolean).join(" · ");
+  const title = displayTitle(m.title);
   return `
-    <article class="card anime-card" data-anime="${m.id}" style="animation-delay:${(i % 30) * 25}ms">
+    <article class="card anime-card" data-anime="${m.id}" tabindex="0" role="button"
+             aria-label="View characters of ${escapeHtml(title)}" style="animation-delay:${(i % 30) * 25}ms">
+      ${favButton("anime", m.id, title, m.coverImage?.large, meta)}
       ${m.averageScore ? `<span class="score">⭐ ${m.averageScore}%</span>` : ""}
-      <img src="${escapeHtml(m.coverImage?.large || "")}" alt="${escapeHtml(displayTitle(m.title))}" loading="lazy" />
+      <img src="${escapeHtml(m.coverImage?.large || "")}" alt="${escapeHtml(title)}" loading="lazy" />
       <div class="info">
-        <div class="name">${escapeHtml(displayTitle(m.title))}</div>
+        <div class="name">${escapeHtml(title)}</div>
         <div class="meta">${escapeHtml(meta)}</div>
         ${tag ? `<div class="ep-tag">${escapeHtml(tag)}</div>` : ""}
       </div>
@@ -972,7 +1540,7 @@ const news = { loaded: false, items: [], source: "ALL", filter: "" };
 
 async function loadNews(refresh = false) {
   const list = $("#newsList");
-  if (!news.items.length || refresh) list.innerHTML = '<div class="spinner"></div>';
+  if (!news.items.length || refresh) list.innerHTML = skeletonGrid("news", 6);
   try {
     const res = await fetch(`/api/news${refresh ? "?refresh=1" : ""}`);
     if (!res.ok) throw new Error();
@@ -988,8 +1556,95 @@ async function loadNews(refresh = false) {
   } catch {
     $("#topNews").innerHTML = '<p class="error">⚠ Top news needs the included server: run <code>python server.py</code> and open http://127.0.0.1:8080</p>';
     list.innerHTML = `<p class="error">⚠ Couldn't load news. Start the site with <code>python server.py</code>
-      (news needs the included server) and open http://127.0.0.1:8080</p>`;
+      (news needs the included server) and open http://127.0.0.1:8080</p>
+      <div class="center"><button class="btn" type="button" onclick="loadNews(true)">↻ Try again</button></div>`;
   }
+}
+
+/* ---------- Unified search suggestions (anime + characters) ---------- */
+const SEARCH_SUGGEST_QUERY = `
+query ($q: String) {
+  anime: Page(perPage: 6) {
+    media(search: $q, type: ANIME, isAdult: false, sort: [SEARCH_MATCH, POPULARITY_DESC]) {
+      id title { romaji english } coverImage { medium } seasonYear format
+    }
+  }
+  chars: Page(perPage: 6) {
+    characters(search: $q, sort: [SEARCH_MATCH, FAVOURITES_DESC]) {
+      id name { full native } image { medium }
+    }
+  }
+}`;
+
+const suggest = { items: [], active: -1, token: 0, timer: null };
+
+function closeSuggest() {
+  const box = $("#searchSuggest");
+  box.hidden = true;
+  box.innerHTML = "";
+  suggest.items = [];
+  suggest.active = -1;
+  $("#searchInput").setAttribute("aria-expanded", "false");
+}
+
+function renderSuggest(anime, chars) {
+  const box = $("#searchSuggest");
+  suggest.items = [];
+  let html = "";
+  if (anime.length) {
+    html += `<div class="suggest-head">Anime</div>`;
+    anime.forEach((m) => {
+      const idx = suggest.items.length;
+      suggest.items.push({ kind: "anime", id: m.id });
+      html += `<button class="suggest-item" type="button" role="option" data-idx="${idx}">
+        <img src="${escapeHtml(m.coverImage?.medium || "")}" alt="" />
+        <span><span class="s-name">${escapeHtml(displayTitle(m.title))}</span>
+        <span class="s-sub">${escapeHtml([m.format?.replace("_", " "), m.seasonYear].filter(Boolean).join(" · "))}</span></span></button>`;
+    });
+  }
+  if (chars.length) {
+    html += `<div class="suggest-head">Characters</div>`;
+    chars.forEach((c) => {
+      const idx = suggest.items.length;
+      suggest.items.push({ kind: "char", id: c.id });
+      html += `<button class="suggest-item" type="button" role="option" data-idx="${idx}">
+        <img src="${escapeHtml(c.image?.medium || "")}" alt="" />
+        <span><span class="s-name">${escapeHtml(c.name.full)}</span>
+        <span class="s-sub">${escapeHtml(c.name.native || "Character")}</span></span></button>`;
+    });
+  }
+  if (!html) html = `<div class="suggest-head">No matches</div>`;
+  box.innerHTML = html;
+  box.hidden = false;
+  suggest.active = -1;
+  $("#searchInput").setAttribute("aria-expanded", "true");
+}
+
+async function runSuggest(q) {
+  const token = ++suggest.token;
+  try {
+    const data = await anilist(SEARCH_SUGGEST_QUERY, { q });
+    if (token !== suggest.token) return;
+    renderSuggest(data.anime?.media || [], data.chars?.characters || []);
+  } catch {
+    if (token === suggest.token) closeSuggest();
+  }
+}
+
+function chooseSuggest(idx) {
+  const item = suggest.items[idx];
+  if (!item) return;
+  closeSuggest();
+  if (item.kind === "anime") { selectAnime({ id: item.id }); showView("characters"); }
+  else openCharacter(item.id);
+}
+
+function moveSuggest(delta) {
+  const btns = [...$("#searchSuggest").querySelectorAll(".suggest-item")];
+  if (!btns.length) return;
+  suggest.active = (suggest.active + delta + btns.length) % btns.length;
+  btns.forEach((b, i) => b.classList.toggle("active", i === suggest.active));
+  btns[suggest.active]?.scrollIntoView({ block: "nearest" });
 }
 
 function dayLabel(ts) {
@@ -1079,11 +1734,50 @@ function renderTicker() {
   $("#ticker").hidden = false;
 }
 
+/* ---------- Surprise me: open a random popular anime ---------- */
+const RANDOM_QUERY = `query ($page: Int) {
+  Page(page: $page, perPage: 1) { media(type: ANIME, isAdult: false, sort: POPULARITY_DESC) { id } }
+}`;
+async function surpriseMe() {
+  const btn = $("#surpriseBtn");
+  btn.disabled = true;
+  try {
+    const { Page } = await anilist(RANDOM_QUERY, { page: 1 + Math.floor(Math.random() * 500) });
+    const m = Page.media[0];
+    if (m) { showView("characters"); selectAnime({ id: m.id }); }
+  } catch { toast("Couldn't pick a random anime — try again"); }
+  finally { btn.disabled = false; }
+}
+
 /* ---------- Event wiring ---------- */
 function init() {
+  applyStoredTheme();
+  updateFavNav();
+  renderRecent();
+  renderIdentifyHistory();
   renderTabs();
   setupBrowseFilters();
   loadNews();   // fills the top news + headline ticker straight away
+
+  $("#themeToggle").addEventListener("click", () => {
+    setTheme(document.documentElement.classList.contains("dark") ? "light" : "dark");
+  });
+  $("#surpriseBtn").addEventListener("click", surpriseMe);
+  $("#shareAnime").addEventListener("click", () => {
+    if (state.anime) copyLink("#characters/" + state.anime.id, "Anime link copied");
+  });
+  $("#clearRecent").addEventListener("click", () => {
+    try { localStorage.removeItem(RECENT_KEY); } catch {}
+    renderRecent();
+  });
+
+  const toTop = $("#toTop");
+  window.addEventListener("scroll", () => { toTop.hidden = window.scrollY < 500; }, { passive: true });
+  toTop.addEventListener("click", () => window.scrollTo({ top: 0, behavior: "smooth" }));
+
+  if ("serviceWorker" in navigator) {
+    window.addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));
+  }
 
   $("#airingTabs").addEventListener("click", (e) => {
     const btn = e.target.closest("button[data-period]");
@@ -1122,8 +1816,31 @@ function init() {
   $("#searchForm").addEventListener("submit", (e) => {
     e.preventDefault();
     const q = $("#searchInput").value.trim();
+    closeSuggest();
     if (q) { selectAnime({ search: q }); showView("characters"); }
   });
+
+  // Live search suggestions (anime + characters), debounced
+  const sInput = $("#searchInput");
+  sInput.addEventListener("input", () => {
+    const q = sInput.value.trim();
+    clearTimeout(suggest.timer);
+    if (q.length < 2) { closeSuggest(); return; }
+    suggest.timer = setTimeout(() => runSuggest(q), 220);
+  });
+  sInput.addEventListener("keydown", (e) => {
+    if ($("#searchSuggest").hidden) return;
+    if (e.key === "ArrowDown") { e.preventDefault(); moveSuggest(1); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); moveSuggest(-1); }
+    else if (e.key === "Enter" && suggest.active >= 0) { e.preventDefault(); chooseSuggest(suggest.active); }
+    else if (e.key === "Escape") { closeSuggest(); }
+  });
+  // mousedown (not click) so the choice registers before the input blurs
+  $("#searchSuggest").addEventListener("mousedown", (e) => {
+    const btn = e.target.closest(".suggest-item");
+    if (btn) { e.preventDefault(); chooseSuggest(Number(btn.dataset.idx)); }
+  });
+  document.addEventListener("click", (e) => { if (!e.target.closest(".search")) closeSuggest(); });
 
   $("#logoLink").addEventListener("click", (e) => {
     e.preventDefault();
@@ -1147,8 +1864,66 @@ function init() {
 
   // Clicking any character card (main grid or upload results) opens details
   document.addEventListener("click", (e) => {
-    const card = e.target.closest(".card[data-char]");
-    if (card) openCharacter(Number(card.dataset.char));
+    // ★ favourite toggle (must run before the card-open handlers)
+    const fav = e.target.closest(".fav-btn");
+    if (fav) {
+      e.preventDefault();
+      e.stopPropagation();
+      const d = fav.dataset;
+      const added = toggleFav({ type: d.favType, id: d.favId, name: d.favName, img: d.favImg, sub: d.favSub });
+      document.querySelectorAll(`.fav-btn[data-fav-type="${d.favType}"][data-fav-id="${CSS.escape(d.favId)}"]`).forEach((b) => {
+        b.classList.toggle("on", added);
+        b.textContent = added ? "★" : "☆";
+        b.setAttribute("aria-pressed", String(added));
+        b.setAttribute("aria-label", (added ? "Remove from" : "Add to") + " My List");
+      });
+      if (currentView === "favorites" && !added) renderFavorites();
+      return;
+    }
+
+    // Clicking an alternative identify guess re-runs the result for that guess
+    const altChip = e.target.closest(".alt-chip");
+    if (altChip) {
+      renderIdentifyResult({
+        ok: true, character: altChip.dataset.altChar, anime: altChip.dataset.altAnime || null,
+        confidence: null, alsoKnownAs: [], alternatives: [], description: "",
+        isAnimeCharacter: true, note: "You picked this from the alternatives.",
+      });
+      return;
+    }
+
+    // Share a character link
+    const shareChar = e.target.closest(".share-char");
+    if (shareChar) { copyLink("#character/" + shareChar.dataset.id, "Character link copied"); return; }
+
+    // Add a character to the compare tray
+    const addCmp = e.target.closest(".add-compare");
+    if (addCmp) {
+      e.preventDefault();
+      e.stopPropagation();
+      const d = addCmp.dataset;
+      addCompare({ id: Number(d.id), name: d.name, img: d.img, anime: d.animeName });
+      return;
+    }
+
+    // Open a voice actor's page
+    const vaLink = e.target.closest(".va-link");
+    if (vaLink) { openStaff(Number(vaLink.dataset.staff)); return; }
+
+    // Re-open a past identification
+    const ih = e.target.closest(".ih-item");
+    if (ih) {
+      showView("upload");
+      renderIdentifyResult({
+        ok: true, character: ih.dataset.idChar, anime: ih.dataset.idAnime || null,
+        confidence: null, alsoKnownAs: [], alternatives: [], description: "",
+        isAnimeCharacter: true, note: "From your recent identifications.",
+      });
+      return;
+    }
+
+    const card = e.target.closest("[data-char]");
+    if (card) { openCharacter(Number(card.dataset.char)); return; }
 
     const animeLink = e.target.closest("[data-anime]");
     if (animeLink) {
@@ -1156,6 +1931,15 @@ function init() {
       closeModal();
       selectAnime({ id: Number(animeLink.dataset.anime) });
       showView("characters");
+    }
+  });
+
+  // Keyboard: Enter / Space activates a focused card or voice-actor link
+  document.addEventListener("keydown", (e) => {
+    if ((e.key === "Enter" || e.key === " ") &&
+        (e.target.classList?.contains("card") || e.target.classList?.contains("va-link"))) {
+      e.preventDefault();
+      e.target.click();
     }
   });
 
@@ -1174,10 +1958,9 @@ function init() {
     if (item) { showView("upload"); identifyImage(item.getAsFile()); }
   });
 
-  // Deep-linking: open the view named in the URL hash, and react to back/forward.
-  window.addEventListener("hashchange", () => { const v = viewFromHash(); if (v && v !== currentView) showView(v); });
-  const initial = viewFromHash();
-  if (initial && initial !== "home") showView(initial);
+  // Deep-linking: open whatever the URL hash points at, and react to back/forward.
+  window.addEventListener("hashchange", applyHash);
+  applyHash();
 
   loadHome();
 }
