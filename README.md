@@ -6,7 +6,7 @@ picture** using Claude's vision model.
 
 ![AniDex demo](assets/demo.gif)
 
-- **Repo:** https://github.com/prince29-cmyk/animeverse
+- **Repo:** https://github.com/prince29-cmyk/anidex
 - **Website:** runs locally at **http://127.0.0.1:8080** (no public deployment)
 
 ## Run
@@ -43,8 +43,10 @@ Only Python's standard library is needed (plus `anthropic` for the Identify tab)
 | Characters | Abilities &amp; attacks |
 |---|---|
 | ![Characters](assets/characters.png) | ![Abilities](assets/abilities.png) |
-| **All Anime** | **Identify** |
-| ![All Anime](assets/browse.png) | ![Identify](assets/identify.png) |
+| **All Anime** | **Airing calendar** |
+| ![All Anime](assets/browse.png) | ![Calendar](assets/calendar.png) |
+| **Quiz** | **Identify** |
+| ![Quiz](assets/quiz.png) | ![Identify](assets/identify.png) |
 
 ## Claude setup (optional — powers Identify, Ask, Compare & Chat)
 
