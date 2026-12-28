@@ -1,5 +1,5 @@
 /* =========================================================
-   AnimeVerse — Anime character encyclopedia
+   AniDex — Anime character encyclopedia
    Data:  AniList GraphQL API (free, no key)  https://anilist.co
    Character identification: Claude vision via /api/identify (your own key)
    ========================================================= */
@@ -62,6 +62,16 @@ function applyStoredTheme() {
   if (!theme) theme = window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
   setTheme(theme, false);
 }
+
+/* ---------- User settings (title language, VA language, spoilers) ---------- */
+const SETTINGS_KEY = "animeverse:settings";
+const DEFAULT_SETTINGS = { titleLang: "english", vaLang: "JAPANESE", spoilers: false };
+function loadSettingsObj() {
+  try { return { ...DEFAULT_SETTINGS, ...(JSON.parse(localStorage.getItem(SETTINGS_KEY)) || {}) }; }
+  catch { return { ...DEFAULT_SETTINGS }; }
+}
+let settings = loadSettingsObj();
+function saveSettings() { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch {} }
 
 /* ---------- Favourites (saved in this browser) ---------- */
 const FAV_KEY = "animeverse:favs";
@@ -221,8 +231,19 @@ function cleanDescription(text) {
   return t || "No description available.";
 }
 
+// Best available cover image (prefer the sharpest source for hi-DPI screens).
+function coverUrl(m) {
+  const c = m && m.coverImage;
+  return (c && (c.extraLarge || c.large || c.medium)) || "";
+}
+
 function displayTitle(title) {
-  return title.english || title.romaji || title.native || "Unknown";
+  if (!title) return "Unknown";
+  const order = settings.titleLang === "native" ? ["native", "english", "romaji"]
+    : settings.titleLang === "romaji" ? ["romaji", "english", "native"]
+      : ["english", "romaji", "native"];
+  for (const k of order) if (title[k]) return title[k];
+  return "Unknown";
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -300,10 +321,10 @@ query ($id: Int, $search: String, $page: Int, $perPage: Int) {
     genres
     isAdult
     relations {
-      edges { relationType node { id type title { romaji english } coverImage { medium } format } }
+      edges { relationType node { id type title { romaji english } coverImage { large extraLarge } format } }
     }
     recommendations(perPage: 10, sort: RATING_DESC) {
-      nodes { mediaRecommendation { id type title { romaji english } coverImage { medium } format } }
+      nodes { mediaRecommendation { id type title { romaji english } coverImage { large extraLarge } format } }
     }
     characters(page: $page, perPage: $perPage, sort: [ROLE, RELEVANCE, ID]) {
       pageInfo { hasNextPage }
@@ -316,7 +337,7 @@ query ($id: Int, $search: String, $page: Int, $perPage: Int) {
 }`;
 
 const CHARACTER_QUERY = `
-query ($id: Int) {
+query ($id: Int, $va: StaffLanguage) {
   Character(id: $id) {
     id
     name { full native alternative }
@@ -331,7 +352,7 @@ query ($id: Int) {
     media(perPage: 8, sort: POPULARITY_DESC, type: ANIME) {
       edges {
         characterRole
-        voiceActors(language: JAPANESE) { id name { full } }
+        voiceActors(language: $va) { id name { full } }
         node { id title { romaji english } coverImage { medium } }
       }
     }
@@ -525,6 +546,7 @@ function renderHero(info) {
   hero.style.animation = "none";
   void hero.offsetWidth;  // restart animation
   hero.style.animation = "";
+  renderWatchControl(info);
   renderRelated(info);
 }
 
@@ -532,7 +554,7 @@ function relatedCard(m, tag) {
   const title = displayTitle(m.title);
   return `<button class="related-card" type="button" data-anime="${m.id}" aria-label="Open ${escapeHtml(title)}">
     ${tag ? `<span class="rtag">${escapeHtml(tag)}</span>` : ""}
-    <img src="${escapeHtml(m.coverImage?.medium || "")}" alt="" loading="lazy" />
+    <img src="${escapeHtml(coverUrl(m))}" alt="" loading="lazy" />
     <span class="rn">${escapeHtml(title)}</span>
   </button>`;
 }
@@ -601,7 +623,7 @@ function mdLite(text) {
 
 async function getCharacter(id) {
   let c = characterCache.get(id);
-  if (!c) { c = (await anilist(CHARACTER_QUERY, { id })).Character; characterCache.set(id, c); }
+  if (!c) { c = (await anilist(CHARACTER_QUERY, { id, va: settings.vaLang })).Character; characterCache.set(id, c); }
   return c;
 }
 
@@ -613,8 +635,7 @@ function primaryAnimeName(c) {
 async function openCharacter(id) {
   const modal = $("#modal");
   const content = $("#modalContent");
-  modal.hidden = false;
-  document.body.style.overflow = "hidden";
+  showModal();
   content.innerHTML = '<div class="spinner"></div>';
 
   try {
@@ -637,7 +658,7 @@ async function openCharacter(id) {
 
     content.innerHTML = `
       <div class="char-detail">
-        <img src="${escapeHtml(c.image.large)}" alt="${escapeHtml(c.name.full)}" />
+        <img class="zoomable" src="${escapeHtml(c.image.large)}" alt="${escapeHtml(c.name.full)}" />
         <div class="body">
           <h2>${escapeHtml(c.name.full)}</h2>
           <div class="native">${escapeHtml(c.name.native || "")}
@@ -765,8 +786,7 @@ async function openCompare() {
   if (comparePick.length < 2) return;
   const [a, b] = comparePick;
   const modal = $("#modal"), content = $("#modalContent");
-  modal.hidden = false;
-  document.body.style.overflow = "hidden";
+  showModal();
   content.innerHTML = '<div class="spinner"></div>';
   try {
     const [ca, cb] = await Promise.all([getCharacter(a.id), getCharacter(b.id)]);
@@ -942,13 +962,13 @@ function closeModal() {
   $("#modal").hidden = true;
   document.body.style.overflow = "";
   if (parseHash().head === "character") setHash("#" + (VIEW_TO_HASH[currentView] || currentView));
+  try { lastFocused?.focus?.(); } catch {}
 }
 
 /* ---------- Voice-actor / staff detail (shown in the same modal) ---------- */
 async function openStaff(id) {
   const modal = $("#modal"), content = $("#modalContent");
-  modal.hidden = false;
-  document.body.style.overflow = "hidden";
+  showModal();
   content.innerHTML = '<div class="spinner"></div>';
   try {
     const s = (await anilist(STAFF_QUERY, { id })).Staff;
@@ -1162,7 +1182,7 @@ function exportFavs() {
   const blob = new Blob([JSON.stringify(loadFavs(), null, 2)], { type: "application/json" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = "animeverse-list.json";
+  a.download = "anidex-list.json";
   a.click();
   URL.revokeObjectURL(a.href);
   toast("List exported");
@@ -1196,9 +1216,11 @@ function renderFavorites() {
   const favs = loadFavs();
   const box = $("#favContent");
   if (!box) return;
-  if (!favs.length) {
+  const hasWatch = Object.keys(loadWatch()).length > 0;
+  if (!favs.length && !hasWatch) {
     box.innerHTML = `<div class="empty-list"><span class="big">⭐</span>
-      Your list is empty.<br>Click the ★ on any character or anime card to save it here.</div>`;
+      Your list is empty.<br>Click the ★ on any character or anime card to save it here,
+      or set a watch status from an anime's page.</div>`;
     return;
   }
   box.innerHTML = `
@@ -1209,6 +1231,7 @@ function renderFavorites() {
       <button class="btn btn-outline" id="favImport" type="button">⬆ Import</button>
       <input type="file" id="favImportFile" accept="application/json" hidden />
     </div>
+    ${watchlistHTML()}
     <div id="favGrids"></div>`;
   const fi = $("#favFilter");
   fi.value = favFilter;
@@ -1222,8 +1245,8 @@ function renderFavorites() {
 /* ---------- Views (Home / Characters / All Anime / News / Identify / My List) ---------- */
 let currentView = "home";
 // Map a URL hash (#characters, #identify…) to a view name, and back.
-const HASH_TO_VIEW = { home: "home", characters: "characters", anime: "characters", browse: "browse", news: "news", upload: "upload", identify: "upload", favorites: "favorites", mylist: "favorites" };
-const VIEW_TO_HASH = { home: "home", characters: "characters", browse: "browse", news: "news", upload: "identify", favorites: "favorites" };
+const HASH_TO_VIEW = { home: "home", characters: "characters", anime: "characters", browse: "browse", news: "news", upload: "upload", identify: "upload", favorites: "favorites", mylist: "favorites", calendar: "calendar", quiz: "quiz", chat: "chat" };
+const VIEW_TO_HASH = { home: "home", characters: "characters", browse: "browse", news: "news", upload: "identify", favorites: "favorites", calendar: "calendar", quiz: "quiz", chat: "chat" };
 
 function parseHash() {
   const raw = decodeURIComponent(location.hash.slice(1));
@@ -1255,6 +1278,9 @@ function showView(name) {
   if (name === "browse" && !browse.started) startBrowse();
   if (name === "news" && !news.loaded) loadNews();
   if (name === "favorites") renderFavorites();
+  if (name === "calendar") loadCalendar();
+  if (name === "chat") { renderChat(); setTimeout(() => $("#chatInput")?.focus(), 0); }
+  $("#mainNav")?.classList.remove("open");   // collapse the mobile menu on navigation
   if (name === "characters") {
     if (!state.anime && !state.requestToken) selectAnime({ id: CATEGORIES[0].id });
     else if (changed && state.anime) applyTheme(state.anime);
@@ -1420,7 +1446,7 @@ function renderEpisodes(reset) {
   const now = Date.now() / 1000;
   box.insertAdjacentHTML("beforeend", list.slice(home.episodesShown, next).map((s, i) => `
     <div class="episode" data-anime="${s.media.id}" style="animation-delay:${i * 20}ms">
-      <img src="${escapeHtml(s.media.coverImage?.large || "")}" alt="" loading="lazy" />
+      <img src="${escapeHtml(coverUrl(s.media))}" alt="" loading="lazy" />
       <div>
         <div class="t">${escapeHtml(displayTitle(s.media.title))}</div>
         <div class="e">${now - s.airingAt < 6 * 3600 ? '<span class="new-dot"></span>' : ""}<b>Episode ${s.episode}${s.media.episodes ? ` / ${s.media.episodes}` : ""}</b>
@@ -1442,7 +1468,7 @@ query ($page: Int, $search: String, $genre: String, $year: Int, $season: MediaSe
           startDate_greater: $startAfter) {
       id
       title { romaji english }
-      coverImage { large }
+      coverImage { large extraLarge }
       format
       seasonYear
       episodes
@@ -1521,12 +1547,13 @@ async function browseNext() {
 function animeCard(m, i, tag = null) {
   const meta = [m.format?.replace("_", " "), m.seasonYear, m.episodes ? `${m.episodes} ep` : null].filter(Boolean).join(" · ");
   const title = displayTitle(m.title);
+  const cover = coverUrl(m);
   return `
     <article class="card anime-card" data-anime="${m.id}" tabindex="0" role="button"
              aria-label="View characters of ${escapeHtml(title)}" style="animation-delay:${(i % 30) * 25}ms">
-      ${favButton("anime", m.id, title, m.coverImage?.large, meta)}
+      ${favButton("anime", m.id, title, cover, meta)}
       ${m.averageScore ? `<span class="score">⭐ ${m.averageScore}%</span>` : ""}
-      <img src="${escapeHtml(m.coverImage?.large || "")}" alt="${escapeHtml(title)}" loading="lazy" />
+      <img src="${escapeHtml(cover)}" alt="${escapeHtml(title)}" loading="lazy" />
       <div class="info">
         <div class="name">${escapeHtml(title)}</div>
         <div class="meta">${escapeHtml(meta)}</div>
@@ -1749,6 +1776,310 @@ async function surpriseMe() {
   finally { btn.disabled = false; }
 }
 
+/* ---------- Modal helpers: show + focus trap ---------- */
+let lastFocused = null;
+function showModal() {
+  lastFocused = document.activeElement;
+  $("#modal").hidden = false;
+  document.body.style.overflow = "hidden";
+  setTimeout(() => $("#modalClose")?.focus(), 0);
+}
+function trapFocus(e) {
+  if (e.key !== "Tab") return;
+  const f = $("#modal").querySelectorAll('a[href], button:not([disabled]), input, select, textarea, [tabindex]:not([tabindex="-1"])');
+  if (!f.length) return;
+  const first = f[0], last = f[f.length - 1];
+  if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+}
+
+/* ---------- Image lightbox ---------- */
+function openLightbox(src) { $("#lightboxImg").src = src; $("#lightbox").hidden = false; }
+function closeLightbox() { $("#lightbox").hidden = true; $("#lightboxImg").src = ""; }
+
+/* ---------- Settings panel ---------- */
+function openSettings() {
+  $("#setTitleLang").value = settings.titleLang;
+  $("#setVaLang").value = settings.vaLang;
+  $("#setSpoilers").checked = settings.spoilers;
+  $("#settingsPanel").hidden = false;
+}
+function applySettings(prevVaLang) {
+  saveSettings();
+  if (settings.vaLang !== prevVaLang) characterCache.clear();   // VA list is baked into the cached character
+  renderRecent();
+  if (currentView === "characters" && state.anime) { renderHero(state.anime); renderCharacters(); }
+  if (currentView === "favorites") renderFavorites();
+}
+
+/* ---------- Anime & character of the day ---------- */
+function plainDesc(text, n = 150) {
+  const t = (text || "").replace(/~!.*?!~/gs, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+  return t.length > n ? t.slice(0, n).replace(/\s+\S*$/, "") + "…" : t;
+}
+const SPOTLIGHT_QUERY = `query ($page: Int) {
+  Page(page: $page, perPage: 1) {
+    media(type: ANIME, isAdult: false, sort: POPULARITY_DESC) {
+      ${MEDIA_FIELDS} description(asHtml: false)
+      characters(perPage: 8, sort: [ROLE, FAVOURITES_DESC]) { edges { node { id name { full native } image { large } } } }
+    }
+  }
+}`;
+async function loadSpotlight() {
+  const sec = $("#spotlightSection"), box = $("#spotlight");
+  const day = Math.floor(Date.now() / 86400000);
+  try {
+    const { Page } = await anilist(SPOTLIGHT_QUERY, { page: (day % 200) + 1 });
+    const m = Page.media[0];
+    if (!m) { sec.hidden = true; return; }
+    const edges = m.characters?.edges || [];
+    const ch = edges.length ? edges[day % edges.length].node : null;
+    box.innerHTML = `
+      <button class="spot-card" data-anime="${m.id}" type="button">
+        <img src="${escapeHtml(coverUrl(m))}" alt="" />
+        <span><span class="sk">Anime of the day</span><span class="st">${escapeHtml(displayTitle(m.title))}</span>
+        <span class="sd">${escapeHtml(plainDesc(m.description))}</span></span>
+      </button>
+      ${ch ? `<button class="spot-card" data-char="${ch.id}" type="button">
+        <img src="${escapeHtml(ch.image?.large || "")}" alt="" />
+        <span><span class="sk">Character of the day</span><span class="st">${escapeHtml(ch.name.full)}</span>
+        <span class="sd">${escapeHtml(ch.name.native || "")} · from ${escapeHtml(displayTitle(m.title))}</span></span>
+      </button>` : ""}`;
+    sec.hidden = false;
+  } catch { sec.hidden = true; }
+}
+
+/* ---------- Airing calendar (next 7 days, live countdown) ---------- */
+const CAL_QUERY = `query ($page: Int, $from: Int, $to: Int) {
+  Page(page: $page, perPage: 50) {
+    pageInfo { hasNextPage }
+    airingSchedules(airingAt_greater: $from, airingAt_lesser: $to, sort: TIME) {
+      episode airingAt media { ${MEDIA_FIELDS} }
+    }
+  }
+}`;
+const calendar = { loaded: false, items: [], timer: null };
+function fmtCountdown(sec) {
+  if (sec <= 0) return "airing now";
+  const d = Math.floor(sec / 86400), h = Math.floor((sec % 86400) / 3600), m = Math.floor((sec % 3600) / 60);
+  if (d) return `${d}d ${h}h`;
+  if (h) return `${h}h ${m}m`;
+  return `${m}m`;
+}
+async function loadCalendar() {
+  if (calendar.loaded) { renderCalendar(); return; }
+  const body = $("#calendarBody");
+  body.innerHTML = '<div class="spinner"></div>';
+  const now = Math.floor(Date.now() / 1000);
+  try {
+    let page = 0, hasNext = true, all = [];
+    while (hasNext && page < 6) {
+      page++;
+      const { Page } = await anilist(CAL_QUERY, { page, from: now, to: now + 7 * 86400 });
+      hasNext = Page.pageInfo.hasNextPage;
+      all = all.concat(Page.airingSchedules);
+    }
+    calendar.items = all.filter((s) => s.media && !s.media.isAdult);
+    calendar.loaded = true;
+    renderCalendar();
+  } catch (err) { body.innerHTML = retryBox(err.message, "loadCalendar()"); }
+}
+function renderCalendar() {
+  const body = $("#calendarBody");
+  if (!calendar.items.length) { body.innerHTML = '<p class="status">Nothing scheduled in the next 7 days.</p>'; return; }
+  const now = Date.now() / 1000;
+  const groups = new Map();
+  calendar.items.slice().sort((a, b) => a.airingAt - b.airingAt).forEach((s) => {
+    const label = dayLabel(s.airingAt);
+    if (!groups.has(label)) groups.set(label, []);
+    groups.get(label).push(s);
+  });
+  body.innerHTML = [...groups].map(([label, list]) => `
+    <div class="cal-day"><h3>${escapeHtml(label)}</h3><div class="cal-row">${list.map((s) => `
+      <button class="cal-item" data-anime="${s.media.id}" type="button">
+        <img src="${escapeHtml(coverUrl(s.media))}" alt="" loading="lazy" />
+        <div><div class="ct">${escapeHtml(displayTitle(s.media.title))}</div>
+        <div class="cc">Ep ${s.episode} · <span class="cd" data-airing="${s.airingAt}">${fmtCountdown(s.airingAt - now)}</span></div></div>
+      </button>`).join("")}</div></div>`).join("");
+  clearInterval(calendar.timer);
+  calendar.timer = setInterval(() => {
+    if (currentView !== "calendar") { clearInterval(calendar.timer); return; }
+    const t = Date.now() / 1000;
+    document.querySelectorAll("#calendarBody [data-airing]").forEach((el) => {
+      el.textContent = fmtCountdown(Number(el.dataset.airing) - t);
+    });
+  }, 60000);
+}
+
+/* ---------- Quiz: guess the character ---------- */
+const QUIZ_POOL_QUERY = `query ($page: Int) {
+  Page(page: $page, perPage: 50) { characters(sort: FAVOURITES_DESC) { id name { full } image { large } } }
+}`;
+const quiz = { pool: [], score: 0, streak: 0, best: 0, answered: false };
+async function startQuiz() {
+  const body = $("#quizBody");
+  body.innerHTML = '<div class="spinner"></div>';
+  try {
+    if (quiz.pool.length < 20) {
+      const { Page } = await anilist(QUIZ_POOL_QUERY, { page: 1 + Math.floor(Math.random() * 6) });
+      quiz.pool = (Page.characters || []).filter((c) => c.image?.large && c.name?.full);
+    }
+    nextQuiz();
+  } catch (err) { body.innerHTML = retryBox(err.message, "startQuiz()"); }
+}
+function renderQuizScore() {
+  $("#quizScore").innerHTML = `Score <b>${quiz.score}</b> · Streak ${quiz.streak} · Best ${quiz.best}`;
+}
+function nextQuiz() {
+  const pool = quiz.pool;
+  if (pool.length < 4) { $("#quizBody").innerHTML = '<p class="status">Not enough data for a quiz right now.</p>'; return; }
+  quiz.answered = false;
+  const picks = new Set();
+  while (picks.size < 4) picks.add(Math.floor(Math.random() * pool.length));
+  const opts = [...picks].map((i) => pool[i]);
+  const correct = opts[Math.floor(Math.random() * opts.length)];
+  renderQuizScore();
+  const body = $("#quizBody");
+  body.dataset.correctId = correct.id;
+  body.innerHTML = `<div class="quiz-card">
+    <img class="quiz-img zoomable" src="${escapeHtml(correct.image.large)}" alt="Mystery character" />
+    <div class="quiz-options">${opts.map((o) =>
+      `<button class="quiz-opt" type="button" data-correct="${o.id === correct.id}">${escapeHtml(o.name.full)}</button>`).join("")}</div>
+    <div class="quiz-next"></div></div>`;
+}
+function answerQuiz(btn) {
+  if (quiz.answered) return;
+  quiz.answered = true;
+  const correctId = $("#quizBody").dataset.correctId;
+  const right = btn.dataset.correct === "true";
+  document.querySelectorAll(".quiz-opt").forEach((b) => { b.disabled = true; if (b.dataset.correct === "true") b.classList.add("correct"); });
+  if (right) { quiz.score++; quiz.streak++; quiz.best = Math.max(quiz.best, quiz.streak); }
+  else { btn.classList.add("wrong"); quiz.streak = 0; }
+  renderQuizScore();
+  $("#quizBody .quiz-next").innerHTML =
+    `<button class="btn" id="quizNext" type="button">Next →</button>
+     <button class="btn btn-outline" data-char="${correctId}" type="button">About them</button>`;
+  $("#quizNext").addEventListener("click", nextQuiz);
+}
+
+/* ---------- Watch-status tracker ---------- */
+const WATCH_KEY = "animeverse:watch";
+const WATCH_STATUS = { "": "— Not tracked", plan: "📌 Plan to watch", watching: "▶ Watching", completed: "✅ Completed", dropped: "✖ Dropped" };
+function loadWatch() { try { return JSON.parse(localStorage.getItem(WATCH_KEY)) || {}; } catch { return {}; } }
+function saveWatch(w) { try { localStorage.setItem(WATCH_KEY, JSON.stringify(w)); } catch {} }
+function getWatch(id) { return loadWatch()[id] || null; }
+function setWatch(id, data) {
+  const w = loadWatch();
+  if (!data || !data.status) delete w[id]; else w[id] = { ...w[id], ...data };
+  saveWatch(w);
+}
+function renderWatchControl(info) {
+  const el = $("#watchControl");
+  if (!el) return;
+  const rec = getWatch(info.id) || {};
+  const total = info.episodes || rec.total || 0;
+  const status = rec.status || "";
+  el.innerHTML = `<select id="watchSelect" aria-label="Watch status">
+      ${Object.entries(WATCH_STATUS).map(([v, l]) => `<option value="${v}" ${v === status ? "selected" : ""}>${escapeHtml(l)}</option>`).join("")}
+    </select>${status === "watching" ? `<span class="watch-prog">
+      <button type="button" id="watchMinus" aria-label="Watched one less">−</button>
+      <span id="watchProg">${rec.progress || 0}${total ? ` / ${total}` : ""}</span>
+      <button type="button" id="watchPlus" aria-label="Watched one more">+</button></span>` : ""}`;
+  $("#watchSelect").addEventListener("change", (e) => {
+    const s = e.target.value;
+    setWatch(info.id, s ? { status: s, name: displayTitle(info.title), img: info.coverImage?.extraLarge || info.coverImage?.large, total } : null);
+    renderWatchControl(info);
+  });
+  const step = (d) => {
+    const r = getWatch(info.id) || { status: "watching", name: displayTitle(info.title), img: info.coverImage?.extraLarge || info.coverImage?.large, total };
+    r.progress = Math.max(0, Math.min(total || 9999, (r.progress || 0) + d));
+    setWatch(info.id, r);
+    renderWatchControl(info);
+  };
+  $("#watchMinus")?.addEventListener("click", () => step(-1));
+  $("#watchPlus")?.addEventListener("click", () => step(1));
+}
+function watchlistHTML() {
+  const w = loadWatch();
+  const ids = Object.keys(w);
+  if (!ids.length) return "";
+  let html = '<div class="fav-section-label">Watch list</div>';
+  ["watching", "plan", "completed", "dropped"].forEach((st) => {
+    const items = ids.filter((id) => w[id].status === st);
+    if (!items.length) return;
+    html += `<div class="wl-status">${escapeHtml(WATCH_STATUS[st])}</div><div class="anime-grid">` +
+      items.map((id) => {
+        const e = w[id];
+        const pct = e.total ? Math.round((100 * (e.progress || 0)) / e.total) : 0;
+        return `<article class="card anime-card" data-anime="${escapeHtml(id)}" tabindex="0" role="button" aria-label="Open ${escapeHtml(e.name || "")}">
+          <img src="${escapeHtml(e.img || "")}" alt="${escapeHtml(e.name || "")}" loading="lazy" />
+          <div class="info"><div class="name">${escapeHtml(e.name || "")}</div>
+          ${st === "watching" && e.total
+            ? `<div class="meta">${e.progress || 0} / ${e.total} eps</div><div class="wl-bar"><div style="width:${pct}%"></div></div>`
+            : `<div class="meta">${escapeHtml(WATCH_STATUS[st])}</div>`}</div>
+        </article>`;
+      }).join("") + `</div>`;
+  });
+  return html;
+}
+
+/* ---------- Chat with Claude (streaming, multi-turn) ---------- */
+const chat = { messages: [], busy: false };
+function renderChat() {
+  const win = $("#chatWindow");
+  if (!win) return;
+  if (!chat.messages.length) { win.innerHTML = '<p class="chat-empty">Ask me anything about anime — recommendations, lore, comparisons…</p>'; return; }
+  win.innerHTML = chat.messages.map((m) =>
+    `<div class="bubble ${m.role === "user" ? "user" : "bot"}">${m.role === "user" ? escapeHtml(m.content) : (m.content ? mdLite(m.content) : '<span class="typing"></span>')}</div>`).join("");
+  win.scrollTop = win.scrollHeight;
+}
+async function sendChat(text) {
+  text = (text || "").trim();
+  if (!text || chat.busy) return;
+  chat.busy = true;
+  chat.messages.push({ role: "user", content: text });
+  chat.messages.push({ role: "assistant", content: "" });
+  const idx = chat.messages.length - 1;
+  renderChat();
+  try {
+    const res = await fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ messages: chat.messages.slice(0, idx), spoilers: settings.spoilers }),
+    });
+    if ((res.headers.get("Content-Type") || "").includes("application/json")) {
+      const d = await res.json();
+      throw new Error(d.reason || "Chat unavailable.");
+    }
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let nl;
+      while ((nl = buf.indexOf("\n\n")) >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 2);
+        if (!line.startsWith("data:")) continue;
+        const payload = JSON.parse(line.slice(5).trim());
+        if (payload.done) continue;
+        if (payload.error) chat.messages[idx].content += (chat.messages[idx].content ? "\n\n" : "") + "⚠ " + (payload.reason || payload.error);
+        else if (payload.text) chat.messages[idx].content += payload.text;
+        renderChat();
+      }
+    }
+    if (!chat.messages[idx].content) chat.messages[idx].content = "(no answer)";
+    renderChat();
+  } catch (err) {
+    chat.messages[idx].content = "⚠ " + err.message;
+    renderChat();
+  } finally {
+    chat.busy = false;
+  }
+}
+
 /* ---------- Event wiring ---------- */
 function init() {
   applyStoredTheme();
@@ -1778,6 +2109,56 @@ function init() {
   if ("serviceWorker" in navigator) {
     window.addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));
   }
+
+  loadSpotlight();
+
+  // Settings panel
+  $("#settingsBtn").addEventListener("click", openSettings);
+  $("#settingsClose").addEventListener("click", () => { $("#settingsPanel").hidden = true; });
+  $("#settingsPanel").addEventListener("click", (e) => { if (e.target.id === "settingsPanel") $("#settingsPanel").hidden = true; });
+  $("#setTitleLang").addEventListener("change", (e) => { settings.titleLang = e.target.value; applySettings(settings.vaLang); });
+  $("#setVaLang").addEventListener("change", (e) => { const prev = settings.vaLang; settings.vaLang = e.target.value; applySettings(prev); });
+  $("#setSpoilers").addEventListener("change", (e) => { settings.spoilers = e.target.checked; applySettings(settings.vaLang); });
+
+  // Lightbox
+  $("#lightbox").addEventListener("click", closeLightbox);
+
+  // Mobile hamburger menu
+  $("#navToggle").addEventListener("click", () => {
+    const open = $("#mainNav").classList.toggle("open");
+    $("#navToggle").setAttribute("aria-expanded", String(open));
+  });
+
+  // Modal focus trap
+  $("#modal").addEventListener("keydown", trapFocus);
+
+  // Quiz
+  $("#quizStart").addEventListener("click", startQuiz);
+  $("#quizBody").addEventListener("click", (e) => {
+    const opt = e.target.closest(".quiz-opt");
+    if (opt) answerQuiz(opt);
+  });
+
+  // Chat
+  $("#chatForm").addEventListener("submit", (e) => { e.preventDefault(); const v = $("#chatInput").value; $("#chatInput").value = ""; sendChat(v); });
+  document.querySelector(".chat-hint")?.addEventListener("click", (e) => {
+    const chip = e.target.closest("[data-chat]");
+    if (!chip) return;
+    if (chip.id === "chatReset") { chat.messages = []; renderChat(); return; }
+    sendChat(chip.dataset.chat);
+  });
+
+  // Infinite scroll: auto-load more for Characters and All Anime
+  const io = new IntersectionObserver((entries) => {
+    entries.forEach((en) => {
+      if (!en.isIntersecting) return;
+      const t = en.target;
+      if (t.id === "browseMore" && !t.hidden) browseNext();
+      if (t.id === "loadMore" && !t.hidden && !t.disabled) loadMore();
+    });
+  }, { rootMargin: "400px" });
+  io.observe($("#loadMore"));
+  io.observe($("#browseMore"));
 
   $("#airingTabs").addEventListener("click", (e) => {
     const btn = e.target.closest("button[data-period]");
@@ -1864,6 +2245,10 @@ function init() {
 
   // Clicking any character card (main grid or upload results) opens details
   document.addEventListener("click", (e) => {
+    // Zoom an image into the lightbox
+    const zoom = e.target.closest("img.zoomable");
+    if (zoom) { e.preventDefault(); openLightbox(zoom.src); return; }
+
     // ★ favourite toggle (must run before the card-open handlers)
     const fav = e.target.closest(".fav-btn");
     if (fav) {
@@ -1945,7 +2330,12 @@ function init() {
 
   $("#modalClose").addEventListener("click", closeModal);
   $("#modal").addEventListener("click", (e) => { if (e.target.id === "modal") closeModal(); });
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeModal(); });
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    if (!$("#lightbox").hidden) { closeLightbox(); return; }
+    if (!$("#settingsPanel").hidden) { $("#settingsPanel").hidden = true; return; }
+    closeModal();
+  });
 
   // Upload: click, drag & drop, or paste
   const dz = $("#dropzone");

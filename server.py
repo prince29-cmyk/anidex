@@ -1,5 +1,5 @@
 """
-AnimeVerse local server.
+AniDex local server.
 
 Serves the website files and provides /api/news, which combines the daily
 anime news RSS feeds from Anime News Network and MyAnimeList. Browsers can't
@@ -12,6 +12,7 @@ Only uses the Python standard library; nothing to install.
 
 import html
 import json
+import os
 import re
 import sys
 import threading
@@ -33,7 +34,10 @@ def _parse_port(argv, default=8080):
     return default
 
 
-PORT = _parse_port(sys.argv)
+# PORT: first CLI integer, else $PORT (set by hosts like Render), else 8080.
+# HOST: $HOST, else 127.0.0.1 (set HOST=0.0.0.0 in Docker / for public hosting).
+PORT = _parse_port(sys.argv, int(os.environ.get("PORT", 8080)))
+HOST = os.environ.get("HOST", "127.0.0.1")
 ROOT = Path(__file__).resolve().parent
 CACHE_SECONDS = 20 * 60
 
@@ -60,7 +64,7 @@ def clean_text(raw):
 
 
 def fetch_feed(source, url):
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (AnimeVerse news reader)"})
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (AniDex news reader)"})
     with urllib.request.urlopen(req, timeout=15) as resp:
         root = ET.fromstring(resp.read())
 
@@ -119,7 +123,7 @@ def get_news(force=False):
 import unicodedata
 import urllib.parse
 
-UA = {"User-Agent": "Mozilla/5.0 (AnimeVerse wiki reader)"}
+UA = {"User-Agent": "Mozilla/5.0 (AniDex wiki reader)"}
 
 # Known wikis for anime whose wiki name isn't obvious from the title (AniList id -> Fandom subdomain)
 KNOWN_WIKIS = {
@@ -334,7 +338,7 @@ def anilist_proxy(body_bytes):
     req = urllib.request.Request(
         ANILIST_URL, data=body_bytes,
         headers={"Content-Type": "application/json", "Accept": "application/json",
-                 "User-Agent": "Mozilla/5.0 (AnimeVerse)"},
+                 "User-Agent": "Mozilla/5.0 (AniDex)"},
         method="POST",
     )
     for attempt in range(3):
@@ -390,6 +394,56 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
             self.wfile.write(payload)
+            return
+        if route == "/api/chat":
+            if _ask is None:
+                return self._json({"ok": False, "error": "no_module",
+                                   "reason": "Chat module failed to load."}, 500)
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = 0
+            if length <= 0 or length > MAX_QUERY_BODY:
+                return self._json({"ok": False, "error": "bad_request", "reason": "Bad request size."}, 400)
+            try:
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            except Exception:
+                return self._json({"ok": False, "error": "bad_request", "reason": "Invalid JSON."}, 400)
+            gen = _ask.chat_stream(payload)
+            try:
+                first = next(gen)
+            except StopIteration:
+                first = None
+            except Exception as exc:
+                return self._json({"ok": False, "error": "server", "reason": str(exc)}, 500)
+            if isinstance(first, dict):   # couldn't start: send an error as JSON
+                err = first.get("error")
+                status = 503 if err == "no_credentials" else 400 if err == "bad_request" else 200
+                reason = first.get("reason") or ("Claude isn't activated on this server. Set your own "
+                         "ANTHROPIC_API_KEY (see the README), then restart the server."
+                         if err == "no_credentials" else "Chat unavailable.")
+                return self._json({"ok": False, "error": err, "reason": reason}, status)
+            # Stream the answer as Server-Sent Events
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+
+            def send(obj):
+                self.wfile.write(("data: " + json.dumps(obj) + "\n\n").encode("utf-8"))
+                self.wfile.flush()
+
+            try:
+                if first:
+                    send({"text": first})
+                for chunk in gen:
+                    if isinstance(chunk, dict):
+                        send({"error": chunk.get("error"), "reason": chunk.get("reason")})
+                        break
+                    send({"text": chunk})
+                send({"done": True})
+            except (BrokenPipeError, ConnectionError, OSError):
+                pass
             return
         if route == "/api/ask":
             if _ask is None:
@@ -481,8 +535,9 @@ class Handler(SimpleHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    server = ThreadingHTTPServer(("127.0.0.1", PORT), partial(Handler, directory=str(ROOT)))
-    print(f"AnimeVerse running at http://127.0.0.1:{PORT}  (Ctrl+C to stop)", flush=True)
+    server = ThreadingHTTPServer((HOST, PORT), partial(Handler, directory=str(ROOT)))
+    shown = "127.0.0.1" if HOST in ("127.0.0.1", "0.0.0.0") else HOST
+    print(f"AniDex running at http://{shown}:{PORT}  (Ctrl+C to stop)", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

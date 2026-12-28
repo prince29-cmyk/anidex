@@ -1,4 +1,4 @@
-"""Offline tests for the AnimeVerse server.
+"""Offline tests for the AniDex server.
 
 These never call the network or Claude: they check request routing, input
 validation, and static file serving. Run with:  pytest
@@ -48,13 +48,13 @@ def _expect_error(fn):
 def test_index_is_served(base_url):
     status, body = _get(base_url + "/")
     assert status == 200
-    assert b"AnimeVerse" in body
+    assert b"AniDex" in body
 
 
 def test_script_is_served(base_url):
     status, body = _get(base_url + "/script.js")
     assert status == 200
-    assert b"AnimeVerse" in body
+    assert b"AniDex" in body
 
 
 def test_identify_rejects_empty_body(base_url):
@@ -71,6 +71,13 @@ def test_abilities_requires_name_and_titles(base_url):
 
 def test_anilist_proxy_rejects_empty_body(base_url):
     req = urllib.request.Request(base_url + "/api/anilist", data=b"",
+                                 headers={"Content-Type": "application/json"}, method="POST")
+    exc = _expect_error(lambda: urllib.request.urlopen(req, timeout=10))
+    assert exc.code == 400
+
+
+def test_chat_rejects_empty_body(base_url):
+    req = urllib.request.Request(base_url + "/api/chat", data=b"",
                                  headers={"Content-Type": "application/json"}, method="POST")
     exc = _expect_error(lambda: urllib.request.urlopen(req, timeout=10))
     assert exc.code == 400

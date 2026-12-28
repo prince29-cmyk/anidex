@@ -1,4 +1,4 @@
-"""Claude-powered anime Q&A and character comparison for AnimeVerse.
+"""Claude-powered anime Q&A and character comparison for AniDex.
 
 Two modes, both answered by Claude (claude-opus-5-5) as plain text:
   * "qa"      — answer a question about one character.
@@ -21,6 +21,12 @@ QA_SYSTEM = (
     "(2-5 sentences). Avoid major plot spoilers unless the user explicitly asks; if a spoiler "
     "is unavoidable, start that sentence with 'Spoiler:'. If the character is ambiguous or you "
     "are unsure, say so briefly instead of guessing."
+)
+
+CHAT_SYSTEM = (
+    "You are AniDex's friendly, knowledgeable anime and manga assistant. Help with "
+    "recommendations, explanations of power systems and lore, comparisons, and general questions. "
+    "Be accurate and reasonably concise, and use short paragraphs."
 )
 
 COMPARE_SYSTEM = (
@@ -86,6 +92,8 @@ def ask(payload):
     mode = payload.get("mode") or "qa"
     character = _clean(payload.get("character"), 120)
     anime = _clean(payload.get("anime"), 120)
+    spoiler_note = (" The user has opted IN to spoilers, so you may discuss plot details freely."
+                    if payload.get("spoilers") else "")
 
     if mode == "compare":
         character_b = _clean(payload.get("characterB"), 120)
@@ -96,14 +104,50 @@ def ask(payload):
         user_text = (f"Character A: {character}" + (f" (from {anime})" if anime else "") + ".\n"
                      f"Character B: {character_b}" + (f" (from {anime_b})" if anime_b else "") + ".\n"
                      f"{question}")
-        out = _run(COMPARE_SYSTEM, user_text)
+        out = _run(COMPARE_SYSTEM + spoiler_note, user_text)
     else:
         question = _clean(payload.get("question"), MAX_QUESTION)
         if not character or not question:
             return {"ok": False, "error": "bad_request", "reason": "A character and a question are required."}
         user_text = f"Character: {character}" + (f" (from {anime})" if anime else "") + f".\nQuestion: {question}"
-        out = _run(QA_SYSTEM, user_text)
+        out = _run(QA_SYSTEM + spoiler_note, user_text)
 
     if out.get("ok"):
         out["mode"] = mode
     return out
+
+
+def chat_stream(payload):
+    """Generator for a multi-turn anime chat. Yields text chunks; the FIRST item may
+    be a dict {"error": ...} when the request can't proceed (no creds / bad input)."""
+    if not isinstance(payload, dict):
+        yield {"error": "bad_request"}
+        return
+    client = _get_client()
+    if client is None:
+        yield {"error": "no_credentials"}
+        return
+
+    clean = []
+    for m in (payload.get("messages") or [])[-20:]:
+        if isinstance(m, dict) and m.get("role") in ("user", "assistant") and m.get("content"):
+            clean.append({"role": m["role"], "content": _clean(m["content"], 2000)})
+    if not clean or clean[-1]["role"] != "user":
+        yield {"error": "bad_request"}
+        return
+
+    system = CHAT_SYSTEM + ("" if payload.get("spoilers")
+                            else " Avoid major plot spoilers unless asked; prefix any with 'Spoiler:'.")
+    try:
+        with client.messages.stream(
+            model=MODEL, max_tokens=1500, output_config={"effort": "low"},
+            system=system, messages=clean,
+        ) as stream:
+            for text in stream.text_stream:
+                yield text
+    except Exception as exc:
+        msg = str(exc)
+        if any(k in msg.lower() for k in ("authentication", "api_key", "credentials")):
+            yield {"error": "no_credentials"}
+        else:
+            yield {"error": "api_error", "reason": msg}

@@ -1,0 +1,11 @@
+.git
+.github
+__pycache__
+*.pyc
+.pytest_cache
+tests
+tests-e2e
+node_modules
+playwright-report
+test-results
+*.md

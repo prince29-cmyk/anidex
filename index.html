@@ -3,17 +3,17 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AnimeVerse — Anime Character Encyclopedia</title>
+  <title>AniDex — Anime Character Encyclopedia</title>
   <meta name="description" content="Browse anime characters and their abilities, explore the full catalogue, read daily anime news, and identify any character from a picture with Claude vision." />
   <meta name="theme-color" content="#574A24" />
   <!-- Social preview (Open Graph / Twitter) -->
   <meta property="og:type" content="website" />
-  <meta property="og:site_name" content="AnimeVerse" />
-  <meta property="og:title" content="AnimeVerse — Anime Character Encyclopedia" />
+  <meta property="og:site_name" content="AniDex" />
+  <meta property="og:title" content="AniDex — Anime Character Encyclopedia" />
   <meta property="og:description" content="Browse characters and their abilities, the full anime catalogue, daily news, and identify any character from a picture with Claude vision." />
   <meta property="og:image" content="assets/home.png" />
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="AnimeVerse — Anime Character Encyclopedia" />
+  <meta name="twitter:title" content="AniDex — Anime Character Encyclopedia" />
   <meta name="twitter:description" content="Browse characters, abilities, the full anime catalogue, daily news, and identify any character from a picture." />
   <meta name="twitter:image" content="assets/home.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -30,9 +30,11 @@
   <div class="app">
   <!-- Left sidebar: logo, search, vertical navigation -->
   <aside class="site-sidebar">
-    <a class="logo" href="#" id="logoLink">Anime<span>Verse</span></a>
+    <a class="logo" href="#" id="logoLink">Ani<span>Dex</span></a>
     <button class="theme-toggle" id="themeToggle" type="button" aria-label="Switch to dark theme" title="Toggle dark / light theme">🌙</button>
     <button class="theme-toggle" id="surpriseBtn" type="button" aria-label="Open a random anime" title="Surprise me — open a random anime">🎲</button>
+    <button class="theme-toggle" id="settingsBtn" type="button" aria-label="Settings" title="Settings">⚙️</button>
+    <button class="theme-toggle nav-toggle" id="navToggle" type="button" aria-label="Menu" aria-expanded="false" title="Menu">☰</button>
     <form class="search" id="searchForm" autocomplete="off" role="search">
       <input type="text" id="searchInput" placeholder="Search anime & characters…"
              aria-label="Search anime and characters" role="combobox" aria-expanded="false"
@@ -44,8 +46,11 @@
       <button data-view="home" class="active"><span class="ic" aria-hidden="true">🏠</span><span>Home</span></button>
       <button data-view="characters"><span class="ic" aria-hidden="true">🎭</span><span>Characters</span></button>
       <button data-view="browse"><span class="ic" aria-hidden="true">📚</span><span>All Anime</span></button>
+      <button data-view="calendar"><span class="ic" aria-hidden="true">📅</span><span>Calendar</span></button>
       <button data-view="news"><span class="ic" aria-hidden="true">📰</span><span>News</span></button>
       <button data-view="upload"><span class="ic" aria-hidden="true">📷</span><span>Identify</span></button>
+      <button data-view="quiz"><span class="ic" aria-hidden="true">🎮</span><span>Quiz</span></button>
+      <button data-view="chat"><span class="ic" aria-hidden="true">💬</span><span>Chat</span></button>
       <button data-view="favorites"><span class="ic" aria-hidden="true">⭐</span><span>My List</span></button>
     </nav>
     <div class="sidebar-foot">Fan-made project<br />Data: AniList · Claude</div>
@@ -61,6 +66,12 @@
 
   <!-- ===================== HOME VIEW ===================== -->
   <div class="view" id="view-home">
+  <!-- Anime & character of the day -->
+  <section class="top-news" id="spotlightSection" hidden>
+    <div class="top-news-head"><h2>✨ Today's Spotlight</h2></div>
+    <div class="spotlight" id="spotlight"></div>
+  </section>
+
   <!-- Recently viewed (saved in this browser) -->
   <section class="top-news" id="recentSection" hidden>
     <div class="top-news-head"><h2>🕑 Jump back in</h2>
@@ -117,7 +128,10 @@
         <p class="hero-sub" id="heroSub"></p>
         <div class="genres" id="heroGenres"></div>
         <p class="hero-desc" id="heroDesc"></p>
-        <div class="hero-actions"><button class="btn btn-outline" id="shareAnime" type="button">🔗 Share</button></div>
+        <div class="hero-actions">
+          <button class="btn btn-outline" id="shareAnime" type="button">🔗 Share</button>
+          <span class="watch-control" id="watchControl"></span>
+        </div>
       </div>
     </section>
 
@@ -244,6 +258,50 @@
   </main>
   </div>
 
+  <!-- ===================== CALENDAR VIEW ===================== -->
+  <div class="view" id="view-calendar" hidden>
+  <main>
+    <section class="page-head">
+      <h2>📅 Airing Calendar</h2>
+      <p class="upload-hint">What airs over the next 7 days, with a live countdown to each episode.</p>
+    </section>
+    <div id="calendarBody"><div class="spinner"></div></div>
+  </main>
+  </div>
+
+  <!-- ===================== QUIZ VIEW ===================== -->
+  <div class="view" id="view-quiz" hidden>
+  <main>
+    <section class="page-head quiz-head">
+      <div>
+        <h2>🎮 Guess the Character</h2>
+        <p class="upload-hint">Name the character from the picture. Build a streak!</p>
+      </div>
+      <div class="quiz-score" id="quizScore"></div>
+    </section>
+    <div id="quizBody"><div class="center"><button class="btn" id="quizStart" type="button">Start quiz</button></div></div>
+  </main>
+  </div>
+
+  <!-- ===================== CHAT VIEW ===================== -->
+  <div class="view" id="view-chat" hidden>
+  <main>
+    <section class="page-head">
+      <h2>💬 Ask AniDex</h2>
+      <p class="upload-hint">Chat with Claude about anime — recommendations, explanations, comparisons, anything.</p>
+    </section>
+    <div class="chat-window" id="chatWindow"></div>
+    <form class="chat-form" id="chatForm" autocomplete="off">
+      <input id="chatInput" type="text" maxlength="500" placeholder="Ask anything about anime…" aria-label="Chat message" />
+      <button class="btn" type="submit" id="chatSend">Send</button>
+    </form>
+    <div class="chat-hint"><button class="ask-chip" type="button" data-chat="Recommend me an anime like Fullmetal Alchemist.">Recommend like FMA</button>
+      <button class="ask-chip" type="button" data-chat="Explain the power system in Hunter x Hunter simply.">Explain Nen</button>
+      <button class="ask-chip" type="button" data-chat="What are the best anime of all time and why?">Best of all time</button>
+      <button class="ask-chip" type="button" data-chat="Reset" id="chatReset">Clear chat</button></div>
+  </main>
+  </div>
+
   <!-- ===================== MY LIST (FAVOURITES) VIEW ===================== -->
   <div class="view" id="view-favorites" hidden>
   <main>
@@ -275,6 +333,34 @@
 
   <div class="compare-tray" id="compareTray" hidden></div>
   <button class="to-top" id="toTop" type="button" aria-label="Back to top" hidden>↑</button>
+
+  <!-- Settings panel -->
+  <div class="settings-panel" id="settingsPanel" role="dialog" aria-label="Settings" aria-modal="true" hidden>
+    <div class="settings-box">
+      <button class="modal-close" id="settingsClose" type="button" aria-label="Close">&times;</button>
+      <h2>⚙️ Settings</h2>
+      <label class="set-row">Title language
+        <select id="setTitleLang">
+          <option value="english">English</option>
+          <option value="romaji">Romaji</option>
+          <option value="native">Native</option>
+        </select>
+      </label>
+      <label class="set-row">Voice actors
+        <select id="setVaLang">
+          <option value="JAPANESE">Japanese</option>
+          <option value="ENGLISH">English</option>
+        </select>
+      </label>
+      <label class="set-row">Show spoilers in Claude answers
+        <input type="checkbox" id="setSpoilers" />
+      </label>
+      <p class="set-note">Saved in this browser.</p>
+    </div>
+  </div>
+
+  <!-- Image lightbox -->
+  <div class="lightbox" id="lightbox" hidden><img id="lightboxImg" alt="" /></div>
 
   <script src="script.js"></script>
 </body>

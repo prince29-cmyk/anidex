@@ -9,3 +9,9 @@ __pycache__/
 
 # Editor settings
 .vscode/
+
+# Node / Playwright (E2E tests only)
+node_modules/
+playwright-report/
+test-results/
+/.playwright/

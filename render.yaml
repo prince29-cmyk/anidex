@@ -1,0 +1,17 @@
+# One-click deploy to Render (free web service).
+# Render injects $PORT; we bind HOST=0.0.0.0 so it's reachable.
+# Add ANTHROPIC_API_KEY in the Render dashboard to turn on Identify/Ask/Compare/Chat.
+services:
+  - type: web
+    name: anidex
+    runtime: python
+    plan: free
+    buildCommand: pip install anthropic
+    startCommand: python server.py
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: PYTHON_VERSION
+        value: "3.12.6"
+      - key: ANTHROPIC_API_KEY
+        sync: false

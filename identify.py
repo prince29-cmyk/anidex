@@ -1,4 +1,4 @@
-"""Claude-vision character identification for AnimeVerse.
+"""Claude-vision character identification for AniDex.
 
 Sends an uploaded image to Claude (claude-opus-5-5), which names the anime /
 manga character and the series it is from. Unlike frame-matching, this works on

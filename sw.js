@@ -1,7 +1,7 @@
-/* AnimeVerse service worker — caches the app shell so it loads offline.
+/* AniDex service worker — caches the app shell so it loads offline.
    API calls (/api/*) and cross-origin requests (AniList, images) always go
    to the network and are never cached here. */
-const CACHE = "animeverse-v1";
+const CACHE = "anidex-v1";
 const SHELL = ["index.html", "style.css", "script.js", "manifest.webmanifest"];
 
 self.addEventListener("install", (e) => {
